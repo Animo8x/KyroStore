@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -20,7 +21,8 @@ data class InspectedApk(
     val sizeBytes: Long,
     val sha256: String,
     val appLabel: String,
-    val fileName: String
+    val fileName: String,
+    val cachedFilePath: String = ""
 )
 
 object ApkInspector {
@@ -45,9 +47,15 @@ object ApkInspector {
 
     suspend fun inspectUri(context: Context, uri: Uri, displayName: String?): Result<InspectedApk> =
         withContext(Dispatchers.IO) {
-            val inspectDir = File(context.cacheDir, "apk_inspect").apply { mkdirs() }
-            val tempFile = File(inspectDir, "inspect_${System.currentTimeMillis()}.apk")
+            val uploadDir = MediaPrepHelper.pendingUploadsDir(context)
+            val tempFile = File(uploadDir, "pending_apk_${System.currentTimeMillis()}.apk")
+            var succeeded = false
             try {
+                // Clean any older cached APKs before copying the newly selected file
+                uploadDir.listFiles()
+                    ?.filter { it.name.startsWith("pending_apk_") && it.absolutePath != tempFile.absolutePath }
+                    ?.forEach { it.delete() }
+
                 val resolver = context.contentResolver
                 val digest = MessageDigest.getInstance("SHA-256")
                 var totalBytes = 0L
@@ -65,6 +73,7 @@ object ApkInspector {
                             digest.update(buffer, 0, read)
                             output.write(buffer, 0, read)
                         }
+                        output.flush()
                     }
                 } ?: return@withContext Result.failure(IllegalStateException("Unable to open selected file"))
 
@@ -74,8 +83,9 @@ object ApkInspector {
 
                 // 1. Magic byte check (PK\x03\x04 ZIP header — do not trust file extension alone)
                 val header = ByteArray(4)
-                tempFile.inputStream().use { it.read(header) }
-                val isZipMagic = header[0] == 0x50.toByte() &&
+                val headerRead = tempFile.inputStream().use { it.read(header) }
+                val isZipMagic = headerRead == 4 &&
+                    header[0] == 0x50.toByte() &&
                     header[1] == 0x4B.toByte() &&
                     header[2] == 0x03.toByte() &&
                     header[3] == 0x04.toByte()
@@ -126,9 +136,10 @@ object ApkInspector {
                 } else {
                     24L
                 }
-                val label = appInfo?.loadLabel(pm)?.toString()?.trim().orEmpty()
+                val label = runCatching { appInfo?.loadLabel(pm)?.toString()?.trim().orEmpty() }.getOrDefault("")
                 val sha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
 
+                succeeded = true
                 Result.success(
                     InspectedApk(
                         packageName = packageName,
@@ -138,13 +149,17 @@ object ApkInspector {
                         sizeBytes = totalBytes,
                         sha256 = sha256Hex,
                         appLabel = label,
-                        fileName = displayName ?: "$packageName.apk"
+                        fileName = displayName ?: "$packageName.apk",
+                        cachedFilePath = tempFile.absolutePath
                     )
                 )
-            } catch (e: Exception) {
-                Result.failure(e)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                Result.failure(t)
             } finally {
-                tempFile.delete()
+                if (!succeeded) {
+                    tempFile.delete()
+                }
             }
         }
 }

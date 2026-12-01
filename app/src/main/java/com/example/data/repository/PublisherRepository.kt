@@ -1,7 +1,6 @@
 package com.example.data.repository
 
 import android.content.Context
-import android.net.Uri
 import com.example.R
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
@@ -31,9 +30,16 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class StorageUploadException(
+    val httpCode: Int,
+    override val message: String
+) : IllegalStateException(message)
 
 class PublisherRepository(
     private val db: FirebaseFirestore,
@@ -316,60 +322,136 @@ class PublisherRepository(
         }
     }
 
+    private val uploadHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.MINUTES)
+            .writeTimeout(10, TimeUnit.MINUTES)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     /**
-     * Uploads a local file (APK, icon, or screenshot) directly to Firebase Storage over HTTPS
-     * using the authenticated user's Firebase ID Token.
+     * Streams a prepared local file (APK, icon, or screenshot) directly to Firebase Storage
+     * over HTTPS without buffering the entire file in RAM.
      */
-    suspend fun uploadUriToFirebaseStorage(
-        uri: Uri,
+    suspend fun uploadFileToFirebaseStorage(
+        file: File,
         objectPath: String,
         mimeType: String
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             requireUserId()
-            val bucket = appContext.getString(R.string.google_storage_bucket)
-            if (bucket.isBlank()) {
-                return@withContext Result.failure(IllegalStateException("Storage bucket not configured"))
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                return@withContext Result.failure(
+                    StorageUploadException(0, "Local prepared file is missing or empty")
+                )
             }
-            val tokenResult = auth.currentUser?.getIdToken(false)?.await()
-            val idToken = tokenResult?.token
-                ?: return@withContext Result.failure(IllegalStateException("Missing auth token"))
 
-            val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return@withContext Result.failure(IllegalStateException("Cannot read selected file"))
-
-            val encodedName = URLEncoder.encode(objectPath, "UTF-8")
-            val uploadUrl =
-                "https://firebasestorage.googleapis.com/v0/b/$bucket/o?uploadType=media&name=$encodedName"
-
-            val request = Request.Builder()
-                .url(uploadUrl)
-                .addHeader("Authorization", "Firebase $idToken")
-                .post(bytes.toRequestBody(mimeType.toMediaType()))
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("HTTP ${response.code}: ${bodyStr.take(180)}")
-                    )
-                }
-                val json = JSONObject(bodyStr)
-                val name = json.getString("name")
-                val downloadTokens = json.optString("downloadTokens", "")
-                val encodedResultName = URLEncoder.encode(name, "UTF-8")
-                val downloadUrl = if (downloadTokens.isNotBlank()) {
-                    "https://firebasestorage.googleapis.com/v0/b/$bucket/o/$encodedResultName?alt=media&token=$downloadTokens"
-                } else {
-                    "https://firebasestorage.googleapis.com/v0/b/$bucket/o/$encodedResultName?alt=media"
-                }
-                Result.success(downloadUrl)
+            val configuredBucket = appContext.getString(R.string.google_storage_bucket).trim()
+            if (configuredBucket.isBlank()) {
+                return@withContext Result.failure(
+                    StorageUploadException(0, "Storage bucket not configured")
+                )
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+
+            val projectId = appContext.getString(R.string.project_id).trim()
+            val bucketsToTry = buildList {
+                add(configuredBucket)
+                if (configuredBucket.endsWith(".firebasestorage.app") && projectId.isNotBlank()) {
+                    val legacy = "$projectId.appspot.com"
+                    if (legacy != configuredBucket) add(legacy)
+                }
+            }
+
+            var idToken = auth.currentUser?.getIdToken(false)?.await()?.token
+                ?: return@withContext Result.failure(StorageUploadException(401, "Missing auth token"))
+
+            var lastError: StorageUploadException? = null
+            for (bucket in bucketsToTry) {
+                val attempt = executeStreamingUpload(
+                    file = file,
+                    bucket = bucket,
+                    objectPath = objectPath,
+                    mimeType = mimeType,
+                    idToken = idToken
+                )
+                if (attempt.isSuccess) return@withContext attempt
+
+                val failure = attempt.exceptionOrNull()
+                if (failure is StorageUploadException && failure.httpCode == 401) {
+                    val refreshed = auth.currentUser?.getIdToken(true)?.await()?.token
+                    if (!refreshed.isNullOrBlank()) {
+                        idToken = refreshed
+                        val retry = executeStreamingUpload(
+                            file = file,
+                            bucket = bucket,
+                            objectPath = objectPath,
+                            mimeType = mimeType,
+                            idToken = idToken
+                        )
+                        if (retry.isSuccess) return@withContext retry
+                        lastError = retry.exceptionOrNull() as? StorageUploadException
+                            ?: StorageUploadException(0, retry.exceptionOrNull()?.localizedMessage ?: "Upload failed")
+                        break
+                    }
+                }
+
+                lastError = failure as? StorageUploadException
+                    ?: StorageUploadException(0, failure?.localizedMessage ?: "Upload failed")
+
+                // Retry with legacy .appspot.com bucket only if primary bucket returned 404
+                if (lastError.httpCode != 404) {
+                    break
+                }
+            }
+
+            Result.failure(lastError ?: StorageUploadException(0, "Upload failed"))
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Result.failure(
+                StorageUploadException(0, t.localizedMessage ?: t::class.java.simpleName)
+            )
+        }
+    }
+
+    private fun executeStreamingUpload(
+        file: File,
+        bucket: String,
+        objectPath: String,
+        mimeType: String,
+        idToken: String
+    ): Result<String> {
+        val encodedName = URLEncoder.encode(objectPath, "UTF-8").replace("+", "%20")
+        val uploadUrl =
+            "https://firebasestorage.googleapis.com/v0/b/$bucket/o?uploadType=media&name=$encodedName"
+
+        val request = Request.Builder()
+            .url(uploadUrl)
+            .addHeader("Authorization", "Firebase $idToken")
+            .addHeader("x-firebase-gmpid", appContext.getString(R.string.google_app_id))
+            .post(file.asRequestBody(mimeType.toMediaType()))
+            .build()
+
+        uploadHttpClient.newCall(request).execute().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val parsedMsg = runCatching {
+                    JSONObject(bodyStr).optJSONObject("error")?.optString("message")
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: response.message
+                return Result.failure(StorageUploadException(response.code, parsedMsg))
+            }
+            val json = JSONObject(bodyStr)
+            val name = json.optString("name", objectPath)
+            val rawTokens = json.optString("downloadTokens", "")
+            val firstToken = rawTokens.split(",").firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            val encodedResultName = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+            val downloadUrl = if (firstToken.isNotBlank()) {
+                "https://firebasestorage.googleapis.com/v0/b/$bucket/o/$encodedResultName?alt=media&token=$firstToken"
+            } else {
+                "https://firebasestorage.googleapis.com/v0/b/$bucket/o/$encodedResultName?alt=media"
+            }
+            return Result.success(downloadUrl)
         }
     }
 }

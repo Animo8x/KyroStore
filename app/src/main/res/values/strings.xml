@@ -176,8 +176,18 @@
     <string name="form_apk_version_too_low">New versionCode (%1$d) must be greater than current versionCode (%2$d).</string>
     <string name="form_apk_url_label">HTTPS APK Download URL</string>
     <string name="form_apk_url_helper">Auto-filled on Firebase Storage upload, or enter any direct HTTPS .apk URL.</string>
-    <string name="form_upload_to_storage">Upload Selected Files to Firebase Storage</string>
-    <string name="form_storage_error_hint">Firebase Storage bucket returned an error (%1$s). Enable Firebase Storage in Firebase Console or provide direct HTTPS URLs below.</string>
+    <string name="form_upload_to_storage">Upload Selected Files (%1$d)</string>
+    <string name="form_preparing_media">Preparing selected file safely…</string>
+    <string name="form_uploading_progress">Uploading %1$d of %2$d: %3$s</string>
+    <string name="form_upload_done">All selected files uploaded successfully.</string>
+    <string name="form_pending_apk_ready">APK ready to upload (%1$s)</string>
+    <string name="form_pending_icon_ready">Icon ready (%1$s)</string>
+    <string name="form_pending_screens_ready">%1$d screenshot(s) ready to upload</string>
+    <string name="form_remove_item">Remove</string>
+    <string name="form_storage_not_enabled">Firebase Storage is not activated yet for this project in Firebase Console (Storage → Get Started). Enable Firebase Storage or paste direct HTTPS URLs in the fields below.</string>
+    <string name="form_storage_permission_denied">Firebase Storage rules blocked the upload. In Firebase Console → Storage → Rules, allow authenticated writes (allow read; allow write: if request.auth != null;) or paste direct HTTPS URLs below.</string>
+    <string name="form_storage_auth_expired">Google sign-in session expired. Sign out and sign in again, then retry uploading.</string>
+    <string name="form_storage_error_hint">Upload could not complete (%1$s). Check your connection and Storage setup, or paste direct HTTPS URLs below.</string>
     <string name="form_app_name">App Name</string>
     <string name="form_dev_name">Developer Name</string>
     <string name="form_pkg_name">Package Name (e.g. com.company.app)</string>
@@ -195,5 +205,8 @@
     <string name="form_submit_update">Publish Update</string>
     <string name="form_submit_save">Save Changes</string>
     <string name="form_validation_https">All icon, screenshot, and APK URLs must start with https://</string>
+    <string name="form_validation_pending_upload">You still have selected files waiting to upload. Tap "Upload Selected Files" above or enter direct HTTPS URLs below.</string>
+    <string name="form_validation_description">App description must be at least 10 characters.</string>
+    <string name="form_validation_package">Please enter a valid Android package name (e.g. com.company.app) or select an APK file.</string>
     <string name="form_validation_fields">Please complete all required fields with valid values.</string>
 </resources>

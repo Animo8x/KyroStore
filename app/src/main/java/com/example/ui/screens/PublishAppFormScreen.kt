@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -9,7 +7,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,38 +17,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Android
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -68,10 +56,10 @@ import com.example.KyroStoreApp
 import com.example.R
 import com.example.data.model.AgeRating
 import com.example.data.model.AppCategory
-import com.example.data.model.AppStatus
 import com.example.data.model.StoreApp
 import com.example.data.model.UiState
 import com.example.system.ApkInspector
+import com.example.ui.components.PublishMediaCard
 import com.example.ui.viewmodel.PublisherViewModel
 import com.example.util.FormatUtils
 import com.google.firebase.Firebase
@@ -100,67 +88,73 @@ fun PublishAppFormScreen(
 
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val isPreparingMedia by viewModel.isPreparingMedia.collectAsStateWithLifecycle()
+    val inspectedApk by viewModel.inspectedApk.collectAsStateWithLifecycle()
+    val pendingIcon by viewModel.pendingIcon.collectAsStateWithLifecycle()
+    val pendingScreenshots by viewModel.pendingScreenshots.collectAsStateWithLifecycle()
+    val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
     val errorMsg by viewModel.errorMessage.collectAsStateWithLifecycle()
     val profile = (profileState as? UiState.Success)?.data
 
-    var appName by remember(existingApp?.id) { mutableStateOf(existingApp?.appName ?: "") }
-    var developerName by remember(existingApp?.id, profile?.displayName) {
-        mutableStateOf(existingApp?.developerName ?: profile?.displayName ?: "")
+    var appName by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.appName ?: "") }
+    var developerName by rememberSaveable(existingApp?.id) {
+        mutableStateOf(existingApp?.developerName ?: "")
     }
-    var packageName by remember(existingApp?.id) { mutableStateOf(existingApp?.packageName ?: "") }
-    var versionName by remember(existingApp?.id) { mutableStateOf(existingApp?.versionName ?: "1.0.0") }
-    var versionCodeText by remember(existingApp?.id) {
+    LaunchedEffect(profile?.displayName, existingApp?.id) {
+        if (developerName.isBlank() && !profile?.displayName.isNullOrBlank()) {
+            developerName = profile?.displayName.orEmpty()
+        }
+    }
+
+    var packageName by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.packageName ?: "") }
+    var versionName by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.versionName ?: "1.0.0") }
+    var versionCodeText by rememberSaveable(existingApp?.id) {
         mutableStateOf((existingApp?.versionCode ?: 1L).toString())
     }
-    var apkSizeText by remember(existingApp?.id) {
+    var apkSizeText by rememberSaveable(existingApp?.id) {
         mutableStateOf((existingApp?.apkSizeBytes ?: 0L).takeIf { it > 0L }?.toString() ?: "")
     }
-    var apkSha256 by remember(existingApp?.id) { mutableStateOf(existingApp?.apkSha256 ?: "") }
-    var minSdkText by remember(existingApp?.id) {
+    var apkSha256 by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.apkSha256 ?: "") }
+    var minSdkText by rememberSaveable(existingApp?.id) {
         mutableStateOf((existingApp?.minSdk ?: 24L).toString())
     }
-    var description by remember(existingApp?.id) { mutableStateOf(existingApp?.description ?: "") }
-    var whatsNew by remember(existingApp?.id) { mutableStateOf(existingApp?.whatsNew ?: "") }
-    var selectedCategory by remember(existingApp?.id) {
-        mutableStateOf(existingApp?.categoryEnum() ?: AppCategory.TOOLS)
+    var description by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.description ?: "") }
+    var whatsNew by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.whatsNew ?: "") }
+    var selectedCategoryName by rememberSaveable(existingApp?.id) {
+        mutableStateOf((existingApp?.categoryEnum() ?: AppCategory.TOOLS).name)
     }
-    var selectedAgeRating by remember(existingApp?.id) {
-        mutableStateOf(existingApp?.ageRatingEnum() ?: AgeRating.EVERYONE)
+    var selectedAgeRatingName by rememberSaveable(existingApp?.id) {
+        mutableStateOf((existingApp?.ageRatingEnum() ?: AgeRating.EVERYONE).name)
     }
-    var iconUrl by remember(existingApp?.id) { mutableStateOf(existingApp?.iconUrl ?: "") }
-    var screenshotsText by remember(existingApp?.id) {
+    var iconUrl by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.iconUrl ?: "") }
+    var screenshotsText by rememberSaveable(existingApp?.id) {
         mutableStateOf(existingApp?.screenshotUrls?.joinToString("\n") ?: "")
     }
-    var apkUrl by remember(existingApp?.id) { mutableStateOf(existingApp?.apkUrl ?: "") }
+    var apkUrl by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.apkUrl ?: "") }
 
-    var selectedApkUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedIconUri by remember { mutableStateOf<Uri?>(null) }
-    val selectedScreenshotUris = remember { mutableStateListOf<Uri>() }
-    var apkInspectionSummary by remember { mutableStateOf<String?>(null) }
-    var localError by remember { mutableStateOf<String?>(null) }
-    var storageUploadError by remember { mutableStateOf<String?>(null) }
+    var apkInspectionSummary by rememberSaveable { mutableStateOf<String?>(null) }
+    var localError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val selectedCategory = AppCategory.fromRaw(selectedCategoryName)
+    val selectedAgeRating = AgeRating.fromRaw(selectedAgeRatingName)
 
     val invalidApkMsg = stringResource(R.string.form_apk_invalid)
     val validationHttpsMsg = stringResource(R.string.form_validation_https)
+    val validationPendingUploadMsg = stringResource(R.string.form_validation_pending_upload)
+    val validationDescMsg = stringResource(R.string.form_validation_description)
+    val validationPkgMsg = stringResource(R.string.form_validation_package)
     val validationFieldsMsg = stringResource(R.string.form_validation_fields)
 
     val apkPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            selectedApkUri = uri
             localError = null
-            val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
-            }
             viewModel.inspectApkUri(
                 context = context,
                 uri = uri,
-                displayName = displayName,
                 existingAppForUpdate = if (mode == PublishFormMode.UPDATE_VERSION) existingApp else null,
                 onInvalid = { reason ->
-                    selectedApkUri = null
                     apkInspectionSummary = null
                     localError = when {
                         reason.startsWith("PACKAGE_MISMATCH:") ->
@@ -201,14 +195,23 @@ fun PublishAppFormScreen(
     val iconPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) selectedIconUri = uri
+        if (uri != null) {
+            localError = null
+            viewModel.prepareIconUri(context, uri) { err ->
+                localError = err
+            }
+        }
     }
 
     val screenshotsPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(8)
     ) { uris ->
-        selectedScreenshotUris.clear()
-        selectedScreenshotUris.addAll(uris.take(8))
+        if (uris.isNotEmpty()) {
+            localError = null
+            viewModel.prepareScreenshotUris(context, uris) { err ->
+                localError = err
+            }
+        }
     }
 
     val screenTitle = when (mode) {
@@ -245,139 +248,63 @@ fun PublishAppFormScreen(
         ) {
             if (mode != PublishFormMode.EDIT_INFO) {
                 item {
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    apkPicker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+                    PublishMediaCard(
+                        inspectedApk = inspectedApk,
+                        pendingIcon = pendingIcon,
+                        pendingScreenshots = pendingScreenshots,
+                        isPreparingMedia = isPreparingMedia,
+                        isFormBusy = isBusy,
+                        uploadState = uploadState,
+                        apkInspectionSummary = apkInspectionSummary,
+                        onPickApk = {
+                            runCatching {
+                                apkPicker.launch(arrayOf("*/*"))
+                            }.onFailure { err ->
+                                localError = err.localizedMessage ?: invalidApkMsg
+                            }
+                        },
+                        onPickIcon = {
+                            runCatching {
+                                iconPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }.onFailure { err ->
+                                localError = err.localizedMessage
+                            }
+                        },
+                        onPickScreenshots = {
+                            runCatching {
+                                screenshotsPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }.onFailure { err ->
+                                localError = err.localizedMessage
+                            }
+                        },
+                        onClearPendingApk = {
+                            viewModel.clearPendingApk()
+                            apkInspectionSummary = null
+                        },
+                        onClearPendingIcon = { viewModel.clearPendingIcon() },
+                        onRemovePendingScreenshot = { idx -> viewModel.removePendingScreenshot(idx) },
+                        onUploadAll = {
+                            localError = null
+                            viewModel.clearUploadError()
+                            viewModel.uploadPendingMediaSequentially(
+                                packageName = packageName,
+                                versionCodeText = versionCodeText,
+                                onIconUploaded = { url -> iconUrl = url },
+                                onScreenshotUploaded = { url ->
+                                    val current = screenshotsText.lines().filter { it.isNotBlank() }.toMutableList()
+                                    if (!current.contains(url) && current.size < 8) {
+                                        current.add(url)
+                                        screenshotsText = current.joinToString("\n")
+                                    }
                                 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("form_pick_apk_button")
-                            ) {
-                                Icon(Icons.Filled.Android, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.form_pick_apk))
-                            }
-                            if (!apkInspectionSummary.isNullOrBlank()) {
-                                Text(
-                                    text = apkInspectionSummary!!,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("form_pick_icon_button")
-                                ) {
-                                    Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(stringResource(R.string.form_pick_icon))
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        screenshotsPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("form_pick_screenshots_button")
-                                ) {
-                                    Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(stringResource(R.string.form_pick_screenshots))
-                                }
-                            }
-
-                            if (selectedApkUri != null || selectedIconUri != null || selectedScreenshotUris.isNotEmpty()) {
-                                Button(
-                                    onClick = {
-                                        storageUploadError = null
-                                        val stamp = System.currentTimeMillis()
-                                        val safePkg = packageName.ifBlank { "app_$stamp" }
-
-                                        selectedApkUri?.let { uri ->
-                                            viewModel.uploadFileToStorage(
-                                                uri = uri,
-                                                objectPath = "publishers/$uid/$safePkg/${versionCodeText}_$stamp.apk",
-                                                mimeType = "application/vnd.android.package-archive",
-                                                onSuccess = { url -> apkUrl = url },
-                                                onFailure = { err ->
-                                                    storageUploadError = context.getString(R.string.form_storage_error_hint, err)
-                                                }
-                                            )
-                                        }
-                                        selectedIconUri?.let { uri ->
-                                            viewModel.uploadFileToStorage(
-                                                uri = uri,
-                                                objectPath = "publishers/$uid/$safePkg/icon_$stamp.png",
-                                                mimeType = "image/png",
-                                                onSuccess = { url -> iconUrl = url },
-                                                onFailure = { err ->
-                                                    storageUploadError = context.getString(R.string.form_storage_error_hint, err)
-                                                }
-                                            )
-                                        }
-                                        selectedScreenshotUris.forEachIndexed { idx, uri ->
-                                            viewModel.uploadFileToStorage(
-                                                uri = uri,
-                                                objectPath = "publishers/$uid/$safePkg/screen_${idx}_$stamp.png",
-                                                mimeType = "image/png",
-                                                onSuccess = { url ->
-                                                    val current = screenshotsText.lines().filter { it.isNotBlank() }.toMutableList()
-                                                    if (!current.contains(url) && current.size < 8) {
-                                                        current.add(url)
-                                                        screenshotsText = current.joinToString("\n")
-                                                    }
-                                                },
-                                                onFailure = { err ->
-                                                    storageUploadError = context.getString(R.string.form_storage_error_hint, err)
-                                                }
-                                            )
-                                        }
-                                    },
-                                    enabled = !isBusy,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("form_upload_storage_button")
-                                ) {
-                                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(stringResource(R.string.form_upload_to_storage))
-                                }
-                            }
-
-                            if (!storageUploadError.isNullOrBlank()) {
-                                Text(
-                                    text = storageUploadError!!,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
+                                onApkUploaded = { url -> apkUrl = url }
+                            )
                         }
-                    }
+                    )
                 }
             }
 
@@ -537,7 +464,7 @@ fun PublishAppFormScreen(
                     AppCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
+                            onClick = { selectedCategoryName = cat.name },
                             label = { Text(stringResource(cat.labelRes)) }
                         )
                     }
@@ -558,7 +485,7 @@ fun PublishAppFormScreen(
                     AgeRating.entries.forEach { age ->
                         FilterChip(
                             selected = selectedAgeRating == age,
-                            onClick = { selectedAgeRating = age },
+                            onClick = { selectedAgeRatingName = age.name },
                             label = { Text(stringResource(age.labelRes)) }
                         )
                     }
@@ -605,31 +532,48 @@ fun PublishAppFormScreen(
             }
 
             item {
+                val hasPendingUploads = (inspectedApk?.cachedFilePath?.isNotBlank() == true) ||
+                    pendingIcon != null ||
+                    pendingScreenshots.isNotEmpty()
+                val submitEnabled = !isBusy && !isPreparingMedia && !uploadState.isUploading
+
                 Button(
                     onClick = {
                         localError = null
+                        viewModel.clearError()
+
                         val parsedVersionCode = versionCodeText.toLongOrNull() ?: 0L
                         val parsedSize = apkSizeText.toLongOrNull() ?: 0L
                         val parsedMinSdk = minSdkText.toLongOrNull() ?: 24L
                         val screens = screenshotsText.lines().map { it.trim() }.filter { it.isNotBlank() }.take(8)
 
-                        if (appName.trim().length < 2 ||
-                            developerName.trim().length < 2 ||
-                            !ApkInspector.isValidPackageName(packageName.trim()) ||
-                            description.trim().length < 10 ||
-                            versionName.isBlank() ||
-                            parsedVersionCode < 1L ||
-                            parsedSize <= 0L
-                        ) {
-                            localError = validationFieldsMsg
-                            return@Button
-                        }
-                        if (!ApkInspector.isValidHttpsUrl(iconUrl.trim()) ||
-                            !ApkInspector.isValidHttpsUrl(apkUrl.trim()) ||
-                            screens.any { !ApkInspector.isValidHttpsUrl(it) }
-                        ) {
-                            localError = validationHttpsMsg
-                            return@Button
+                        when {
+                            !ApkInspector.isValidPackageName(packageName.trim()) -> {
+                                localError = validationPkgMsg
+                                return@Button
+                            }
+                            description.trim().length < 10 -> {
+                                localError = validationDescMsg
+                                return@Button
+                            }
+                            appName.trim().length < 2 ||
+                                developerName.trim().length < 2 ||
+                                versionName.isBlank() ||
+                                parsedVersionCode < 1L ||
+                                parsedSize <= 0L -> {
+                                localError = validationFieldsMsg
+                                return@Button
+                            }
+                            !ApkInspector.isValidHttpsUrl(iconUrl.trim()) ||
+                                !ApkInspector.isValidHttpsUrl(apkUrl.trim()) ||
+                                screens.any { !ApkInspector.isValidHttpsUrl(it) } -> {
+                                localError = if (hasPendingUploads) {
+                                    validationPendingUploadMsg
+                                } else {
+                                    validationHttpsMsg
+                                }
+                                return@Button
+                            }
                         }
 
                         if (mode == PublishFormMode.UPDATE_VERSION && existingApp != null) {
@@ -696,7 +640,7 @@ fun PublishAppFormScreen(
                             }
                         }
                     },
-                    enabled = !isBusy,
+                    enabled = submitEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
