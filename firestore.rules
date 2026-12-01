@@ -1,0 +1,265 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameId(handle) {
+      return handle is string && handle.size() >= 3 && handle.size() <= 30 && handle.matches('^[a-z0-9_.]+$');
+    }
+
+    function isValidHttpsUrl(url, maxLen) {
+      return url is string && url.size() >= 10 && url.size() <= maxLen && url.matches('^https://.*');
+    }
+
+    function isValidPackageName(pkg) {
+      return pkg is string && pkg.size() >= 3 && pkg.size() <= 150 &&
+             pkg.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['GAMES', 'PRODUCTIVITY', 'TOOLS', 'SOCIAL', 'EDUCATION', 'MEDIA', 'UTILITIES', 'FINANCE'];
+    }
+
+    function isValidAgeRating(age) {
+      return age in ['EVERYONE', 'AGE_7', 'AGE_12', 'AGE_16', 'AGE_18'];
+    }
+
+    function isValidStatus(status) {
+      return status in ['PUBLISHED', 'UNPUBLISHED'];
+    }
+
+    function isValidPublisher(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 3 && data.username.size() <= 30 &&
+             data.username.matches('^[a-zA-Z0-9_.]+$') &&
+             isValidUsernameId(data.usernameLower) &&
+             data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 300));
+    }
+
+    function isValidStoreApp(data) {
+      return data.publisherId is string && data.publisherId.size() >= 1 && data.publisherId.size() <= 128 &&
+             data.publisherUsername is string && data.publisherUsername.size() >= 3 && data.publisherUsername.size() <= 30 &&
+             data.appName is string && data.appName.size() >= 2 && data.appName.size() <= 80 &&
+             data.developerName is string && data.developerName.size() >= 2 && data.developerName.size() <= 80 &&
+             isValidPackageName(data.packageName) &&
+             data.description is string && data.description.size() >= 10 && data.description.size() <= 4000 &&
+             (!('whatsNew' in data) || (data.whatsNew is string && data.whatsNew.size() <= 1500)) &&
+             isValidCategory(data.category) &&
+             isValidAgeRating(data.ageRating) &&
+             isValidHttpsUrl(data.iconUrl, 1000) &&
+             data.screenshotUrls is list && data.screenshotUrls.size() <= 8 &&
+             (data.screenshotUrls.size() == 0 || isValidHttpsUrl(data.screenshotUrls[0], 1000)) &&
+             isValidHttpsUrl(data.apkUrl, 1500) &&
+             data.apkSizeBytes is int && data.apkSizeBytes > 0 && data.apkSizeBytes <= 2147483648 &&
+             (!('apkSha256' in data) || (data.apkSha256 is string && data.apkSha256.size() <= 64)) &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
+             data.versionCode is int && data.versionCode >= 1 &&
+             data.minSdk is int && data.minSdk >= 21 && data.minSdk <= 36 &&
+             isValidStatus(data.status) &&
+             data.featured is bool &&
+             data.downloadCount is int && data.downloadCount >= 0 &&
+             data.ratingSum is int && data.ratingSum >= 0 &&
+             data.ratingCount is int && data.ratingCount >= 0 &&
+             data.averageRating is number && data.averageRating >= 0 && data.averageRating <= 5 &&
+             data.searchKeywords is list && data.searchKeywords.size() <= 40 &&
+             (data.searchKeywords.size() == 0 || data.searchKeywords[0] is string);
+    }
+
+    function isValidReview(data) {
+      return isValidId(data.appId) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 1500 &&
+             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40;
+    }
+
+    // --- PUBLISHERS ---
+    match /publishers/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'usernameLower', 'displayName', 'bio', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidPublisher(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower));
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidPublisher(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().username == existing().username &&
+                       incoming().usernameLower == existing().usernameLower &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- USERNAMES RESERVATION ---
+    match /usernames/{usernameLower} {
+      allow get: if isSignedIn() && isValidUsernameId(usernameLower);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidUsernameId(usernameLower) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().usernameLower == usernameLower &&
+                       incoming().keys().hasAll(['userId', 'usernameLower', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'usernameLower', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidUsernameId(usernameLower) && existing().userId == request.auth.uid;
+    }
+
+    // --- STORE APPS ---
+    match /apps/{appId} {
+      allow get: if isValidId(appId) &&
+                    (existing().status == 'PUBLISHED' || (isSignedIn() && existing().publisherId == request.auth.uid));
+
+      allow list: if existing().status == 'PUBLISHED' ||
+                     (isSignedIn() && existing().publisherId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(appId) &&
+                       incoming().publisherId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'publisherId', 'publisherUsername', 'appName', 'developerName',
+                         'packageName', 'description', 'category', 'ageRating',
+                         'iconUrl', 'screenshotUrls', 'apkUrl', 'apkSizeBytes',
+                         'versionName', 'versionCode', 'minSdk', 'status', 'featured',
+                         'downloadCount', 'ratingSum', 'ratingCount', 'averageRating',
+                         'searchKeywords', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'publisherId', 'publisherUsername', 'appName', 'developerName',
+                         'packageName', 'description', 'whatsNew', 'category', 'ageRating',
+                         'iconUrl', 'screenshotUrls', 'apkUrl', 'apkSizeBytes', 'apkSha256',
+                         'versionName', 'versionCode', 'minSdk', 'status', 'featured',
+                         'downloadCount', 'ratingSum', 'ratingCount', 'averageRating',
+                         'searchKeywords', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().downloadCount == 0 &&
+                       incoming().ratingSum == 0 &&
+                       incoming().ratingCount == 0 &&
+                       incoming().averageRating == 0 &&
+                       incoming().featured == false &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidStoreApp(incoming()) &&
+                       exists(/databases/$(database)/documents/publishers/$(request.auth.uid));
+
+      allow update: if isSignedIn() && isValidId(appId) && isValidStoreApp(incoming()) && (
+        // Action 1: Publisher edits metadata or publishes a newer version (same packageName, versionCode >= existing)
+        (
+          existing().publisherId == request.auth.uid &&
+          incoming().publisherId == existing().publisherId &&
+          incoming().packageName == existing().packageName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().featured == existing().featured &&
+          incoming().downloadCount == existing().downloadCount &&
+          incoming().ratingSum == existing().ratingSum &&
+          incoming().ratingCount == existing().ratingCount &&
+          incoming().averageRating == existing().averageRating &&
+          incoming().versionCode >= existing().versionCode &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'appName', 'developerName', 'description', 'whatsNew', 'category',
+            'ageRating', 'iconUrl', 'screenshotUrls', 'apkUrl', 'apkSizeBytes',
+            'apkSha256', 'versionName', 'versionCode', 'minSdk', 'status',
+            'searchKeywords', 'updatedAt'
+          ])
+        ) ||
+        // Action 2: Authenticated user writes/updates their review in the same atomic batch
+        (
+          existing().status == 'PUBLISHED' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ratingSum', 'ratingCount', 'averageRating']) &&
+          incoming().ratingCount >= existing().ratingCount &&
+          incoming().ratingCount <= existing().ratingCount + 1 &&
+          incoming().ratingSum >= existing().ratingSum - 5 &&
+          incoming().ratingSum <= existing().ratingSum + 5 &&
+          existsAfter(/databases/$(database)/documents/apps/$(appId)/reviews/$(request.auth.uid))
+        ) ||
+        // Action 3: Authenticated user increments downloadCount by +1
+        (
+          existing().status == 'PUBLISHED' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount']) &&
+          incoming().downloadCount == existing().downloadCount + 1
+        )
+      );
+
+      allow delete: if isSignedIn() && isValidId(appId) && existing().publisherId == request.auth.uid;
+
+      // --- REVIEWS SUBCOLLECTION (1 review per user per app) ---
+      match /reviews/{userId} {
+        allow get: if isValidId(appId) && isValidId(userId);
+        allow list: if isValidId(appId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(appId) &&
+                         isValidId(userId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().appId == appId &&
+                         incoming().keys().hasAll([
+                           'appId', 'userId', 'authorName', 'rating', 'comment',
+                           'versionName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'appId', 'userId', 'authorName', 'rating', 'comment',
+                           'versionName', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidReview(incoming()) &&
+                         exists(/databases/$(database)/documents/apps/$(appId));
+
+        allow update: if isSignedIn() &&
+                         isValidId(appId) &&
+                         isValidId(userId) &&
+                         request.auth.uid == userId &&
+                         isValidReview(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().appId == existing().appId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'authorName', 'rating', 'comment', 'versionName', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(appId) && isValidId(userId) && request.auth.uid == userId;
+      }
+    }
+  }
+}

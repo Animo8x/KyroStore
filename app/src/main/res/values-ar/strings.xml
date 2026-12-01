@@ -1,0 +1,199 @@
+<resources>
+    <string name="app_name">متجر كايرو</string>
+
+    <!-- Navigation -->
+    <string name="nav_store">المتجر</string>
+    <string name="nav_search">البحث</string>
+    <string name="nav_downloads">التنزيلات</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- Offline / Empty / Error -->
+    <string name="offline_title">يرجى الاتصال بالإنترنت</string>
+    <string name="offline_subtitle">يلزم توفر اتصال فعلي بالإنترنت لتصفح التطبيقات والتحقق من التحديثات وتنزيل ملفات APK.</string>
+    <string name="offline_retry">تحديث مرة أخرى</string>
+    <string name="empty_store_title">لا توجد تطبيقات متاحة حاليًا</string>
+    <string name="empty_store_subtitle">ستظهر التطبيقات المنشورة هنا تلقائيًا. يمكن للناشرين رفع أول تطبيق من الإعدادات.</string>
+    <string name="empty_store_publish_cta">نشر تطبيقي</string>
+    <string name="error_load_store">تعذر تحميل بيانات المتجر.</string>
+    <string name="action_retry">إعادة المحاولة</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_ok">موافق</string>
+    <string name="action_save">حفظ</string>
+    <string name="action_delete">حذف</string>
+    <string name="action_back">رجوع</string>
+    <string name="action_close">إغلاق</string>
+
+    <!-- Home Sections -->
+    <string name="search_hint">ابحث بالاسم أو المطور أو الوصف…</string>
+    <string name="section_featured">التطبيقات المميزة</string>
+    <string name="section_newest">أحدث التطبيقات</string>
+    <string name="section_most_downloaded">الأكثر تنزيلًا</string>
+    <string name="section_top_rated">الأعلى تقييمًا</string>
+    <string name="section_categories">أقسام التطبيقات</string>
+    <string name="section_all_apps">جميع التطبيقات المنشورة</string>
+    <string name="cat_all">الكل</string>
+    <string name="cat_games">ألعاب</string>
+    <string name="cat_productivity">إنتاجية</string>
+    <string name="cat_tools">أدوات</string>
+    <string name="cat_social">تواصل</string>
+    <string name="cat_education">تعليم</string>
+    <string name="cat_media">وسائط</string>
+    <string name="cat_utilities">خدمات</string>
+    <string name="cat_finance">مالية</string>
+
+    <!-- Age Ratings -->
+    <string name="age_everyone">للجميع</string>
+    <string name="age_7">+7</string>
+    <string name="age_12">+12</string>
+    <string name="age_16">+16</string>
+    <string name="age_18">+18</string>
+    <string name="label_age_rating">الفئة العمرية</string>
+    <string name="label_category">التصنيف</string>
+    <string name="label_reviews_count">%1$d تقييم</string>
+    <string name="label_downloads_count">%1$s تنزيل</string>
+
+    <!-- Search -->
+    <string name="search_empty_title">ابدأ البحث</string>
+    <string name="search_empty_subtitle">ابحث عبر أسماء التطبيقات وأسماء المطورين والكلمات الموجودة في الوصف.</string>
+    <string name="search_no_results">لم يتم العثور على نتائج مطابقة لـ "%1$s".</string>
+
+    <!-- App Details & Install -->
+    <string name="detail_version">الإصدار</string>
+    <string name="detail_size">حجم APK</string>
+    <string name="detail_updated">آخر تحديث</string>
+    <string name="detail_published">تاريخ النشر</string>
+    <string name="detail_min_sdk">أقل إصدار أندرويد</string>
+    <string name="detail_package">معرف الحزمة</string>
+    <string name="detail_sha256">بصمة SHA-256</string>
+    <string name="detail_whats_new">ما الجديد</string>
+    <string name="detail_about">حول التطبيق</string>
+    <string name="detail_screenshots">لقطات الشاشة</string>
+    <string name="detail_ratings_reviews">التقييمات والمراجعات</string>
+    <string name="detail_no_reviews">لا توجد مراجعات بعد. كن أول من يقيّم هذا التطبيق.</string>
+    <string name="detail_write_review">أضف تقييمك</string>
+    <string name="detail_edit_review">تعديل تقييمك</string>
+    <string name="detail_signin_to_review">سجّل الدخول بحساب Google لإرسال تقييم موثّق.</string>
+    <string name="detail_signin_google">تسجيل الدخول بحساب Google</string>
+    <string name="detail_review_comment_hint">شاركنا رأيك في التطبيق…</string>
+    <string name="detail_submit_review">إرسال التقييم</string>
+    <string name="detail_review_saved">تم حفظ التقييم.</string>
+    <string name="detail_installed_badge">مثبّت (إصدار %1$s)</string>
+    <string name="detail_update_badge">يتوفر تحديث (المثبّت %1$s)</string>
+
+    <!-- Download & Installer Actions -->
+    <string name="btn_download">تنزيل</string>
+    <string name="btn_update">تحديث</string>
+    <string name="btn_install">تثبيت</string>
+    <string name="btn_open_app">فتح</string>
+    <string name="btn_pause">إيقاف مؤقت</string>
+    <string name="btn_resume">استكمال</string>
+    <string name="btn_cancel_download">إلغاء</string>
+    <string name="btn_retry_download">إعادة المحاولة</string>
+    <string name="download_status_queued">في الانتظار…</string>
+    <string name="download_status_downloading">جارٍ التنزيل… %1$d%%</string>
+    <string name="download_status_paused">متوقف مؤقتًا (%1$d%%)</string>
+    <string name="download_status_completed">اكتمل التنزيل • جاهز للتثبيت</string>
+    <string name="download_status_failed">فشل التنزيل</string>
+    <string name="download_range_unsupported_note">الخادم لا يدعم استكمال Range Requests؛ سيبدأ التنزيل من جديد عند الانقطاع.</string>
+    <string name="download_speed_eta">%1$s/ث • متبقي %2$s</string>
+    <string name="download_bytes_progress">%1$s / %2$s</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">تنزيلات التطبيقات</string>
+    <string name="notif_channel_desc">يعرض تقدم التنزيل المباشر وإشعارات اكتمال تنزيل ملفات APK.</string>
+    <string name="notif_downloading_title">جارٍ تنزيل تطبيق %1$s</string>
+    <string name="notif_paused_title">تم إيقاف تنزيل %1$s مؤقتًا</string>
+    <string name="notif_completed_title">تم تنزيل تطبيق %1$s بنجاح</string>
+    <string name="notif_completed_body">اضغط لفتح التطبيق وتثبيت ملف APK.</string>
+    <string name="notif_failed_title">فشل تنزيل تطبيق %1$s</string>
+
+    <!-- Unknown Sources & Permissions -->
+    <string name="install_perm_title">السماح بتثبيت التطبيقات</string>
+    <string name="install_perm_body">يتطلب نظام Android السماح لمتجر كايرو بفتح مثبّت الحزم الرسمي لملفات APK المنزّلة. فعّل خيار "السماح من هذا المصدر" في الإعدادات ثم عد للتثبيت.</string>
+    <string name="install_perm_open_settings">فتح الإعدادات</string>
+    <string name="notif_perm_title">تفعيل إشعارات التنزيل</string>
+    <string name="notif_perm_body">اسمح بالإشعارات ليتمكن متجر كايرو من عرض تقدم التنزيل في الخلفية وتنبيهك فور اكتمال التحميل.</string>
+    <string name="notif_perm_allow">سماح</string>
+
+    <!-- Downloads Screen -->
+    <string name="downloads_title">التنزيلات</string>
+    <string name="downloads_section_active">التنزيلات الحالية</string>
+    <string name="downloads_section_paused">المتوقفة مؤقتًا</string>
+    <string name="downloads_section_completed">المكتملة</string>
+    <string name="downloads_section_failed">الفاشلة</string>
+    <string name="downloads_empty_title">لا توجد تنزيلات بعد</string>
+    <string name="downloads_empty_subtitle">تظهر ملفات APK التي تنزّلها من متجر كايرو هنا مع شريط تقدم فعلي وخيارات الإيقاف والاستكمال والتثبيت.</string>
+    <string name="downloads_clear_entry">إزالة</string>
+
+    <!-- Settings & Publisher Flow -->
+    <string name="settings_title">الإعدادات</string>
+    <string name="settings_publish_my_app">نشر تطبيقي</string>
+    <string name="settings_publish_subtitle">إدارة حساب الناشر، رفع ملفات APK، وتحديث تطبيقاتك المنشورة</string>
+    <string name="settings_notif_status">الإشعارات</string>
+    <string name="settings_install_perm_status">تثبيت التطبيقات غير المعروفة</string>
+    <string name="settings_perm_granted">مفعّل</string>
+    <string name="settings_perm_required">يتطلب إذنًا</string>
+    <string name="settings_language">اللغة</string>
+    <string name="settings_language_auto">يتبع لغة النظام تلقائيًا (العربية / English)</string>
+    <string name="settings_about_title">عن متجر كايرو</string>
+    <string name="settings_about_desc">متجر تطبيقات Android أصلي • تنزيل APK حقيقي ومثبّت النظام الرسمي</string>
+
+    <!-- Publisher Auth & Registration -->
+    <string name="pub_auth_title">بوابة الناشرين</string>
+    <string name="pub_auth_subtitle">لا يحتاج المستخدم العادي لتسجيل الدخول لتصفح أو تنزيل التطبيقات. سجّل الدخول بحساب Google لنشر وإدارة تطبيقاتك.</string>
+    <string name="pub_auth_btn_google">المتابعة بحساب Google</string>
+    <string name="pub_auth_security_note">محمي عبر Firebase Authentication ومدير بيانات اعتماد Android دون حفظ كلمات مرور على الجهاز.</string>
+    <string name="pub_register_title">إنشاء حساب ناشر</string>
+    <string name="pub_register_subtitle">اختر اسم مستخدم فريد واسم المطور الظاهر للمستخدمين.</string>
+    <string name="pub_username_label">اسم المستخدم (3-30 حرفًا: إنجليزي وأرقام و _ .)</string>
+    <string name="pub_display_name_label">اسم المطور / الاستوديو</string>
+    <string name="pub_bio_label">نبذة مختصرة (اختياري)</string>
+    <string name="pub_username_taken">اسم المستخدم هذا مستخدم مسبقًا.</string>
+    <string name="pub_username_invalid">يجب أن يكون اسم المستخدم من 3 إلى 30 حرفًا (أحرف إنجليزية وأرقام أو _ أو .).</string>
+    <string name="pub_sign_out">تسجيل الخروج</string>
+
+    <!-- Publisher Dashboard & My Apps -->
+    <string name="pub_dashboard_title">لوحة الناشر</string>
+    <string name="pub_btn_publish_new">نشر تطبيق</string>
+    <string name="pub_section_my_apps">تطبيقاتي</string>
+    <string name="pub_my_apps_empty">لم تقم بنشر أي تطبيقات بعد.</string>
+    <string name="pub_action_update_version">تحديث التطبيق</string>
+    <string name="pub_action_edit_info">تعديل المعلومات</string>
+    <string name="pub_action_delete_app">حذف التطبيق</string>
+    <string name="pub_delete_confirm_title">حذف التطبيق</string>
+    <string name="pub_delete_confirm_body">هل أنت متأكد أنك تريد حذف هذا التطبيق من المتجر؟</string>
+    <string name="pub_status_published">منشور</string>
+    <string name="pub_status_unpublished">غير منشور</string>
+
+    <!-- Publish / Update / Edit App Form -->
+    <string name="form_publish_title">نشر تطبيق جديد</string>
+    <string name="form_update_title">تحديث إصدار التطبيق</string>
+    <string name="form_edit_title">تعديل معلومات التطبيق</string>
+    <string name="form_pick_apk">اختيار ملف APK (.apk)</string>
+    <string name="form_apk_inspected">تم فحص APK: %1$s • إصدار %2$s (%3$d) • %4$s</string>
+    <string name="form_apk_invalid">ملف APK غير صالح. تأكد من أنه حزمة أندرويد صالحة تحتوي على AndroidManifest.xml.</string>
+    <string name="form_apk_pkg_mismatch">اسم الحزمة غير متطابق! يجب أن يطابق ملف التحديث %1$s.</string>
+    <string name="form_apk_version_too_low">رقم Version Code الجديد (%1$d) يجب أن يكون أكبر من الحالي (%2$d).</string>
+    <string name="form_apk_url_label">رابط تنزيل APK عبر HTTPS</string>
+    <string name="form_apk_url_helper">يُملأ تلقائيًا عند الرفع إلى Firebase Storage أو أدخل رابط HTTPS مباشر لملف .apk.</string>
+    <string name="form_upload_to_storage">رفع الملفات المختارة إلى Firebase Storage</string>
+    <string name="form_storage_error_hint">أعاد Firebase Storage خطأ (%1$s). فعّل Storage من لوحة Firebase أو أدخل روابط HTTPS مباشرة أدناه.</string>
+    <string name="form_app_name">اسم التطبيق</string>
+    <string name="form_dev_name">اسم المطور</string>
+    <string name="form_pkg_name">اسم الحزمة (Package Name)</string>
+    <string name="form_version_name">رقم الإصدار (Version Name)</string>
+    <string name="form_version_code">رقم البناء (Version Code)</string>
+    <string name="form_apk_size_mb">حجم الملف (بالبايت)</string>
+    <string name="form_min_sdk">أقل إصدار SDK (21-36)</string>
+    <string name="form_description">وصف التطبيق</string>
+    <string name="form_whats_new">ما الجديد في هذا الإصدار</string>
+    <string name="form_icon_url">رابط أيقونة التطبيق (HTTPS)</string>
+    <string name="form_pick_icon">اختيار صورة الأيقونة</string>
+    <string name="form_screenshots_urls">روابط لقطات الشاشة HTTPS (رابط في كل سطر، بحد أقصى 8)</string>
+    <string name="form_pick_screenshots">اختيار لقطات شاشة</string>
+    <string name="form_submit_publish">نشر في المتجر</string>
+    <string name="form_submit_update">نشر التحديث</string>
+    <string name="form_submit_save">حفظ التعديلات</string>
+    <string name="form_validation_https">يجب أن تبدأ جميع روابط الأيقونة والصور وملف APK بـ https://</string>
+    <string name="form_validation_fields">يرجى إكمال جميع الحقول المطلوبة بقيم صحيحة.</string>
+</resources>

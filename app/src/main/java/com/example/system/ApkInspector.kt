@@ -1,0 +1,150 @@
+package com.example.system
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.content.pm.PackageInfoCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+
+data class InspectedApk(
+    val packageName: String,
+    val versionName: String,
+    val versionCode: Long,
+    val minSdk: Long,
+    val sizeBytes: Long,
+    val sha256: String,
+    val appLabel: String,
+    val fileName: String
+)
+
+object ApkInspector {
+    private const val MAX_APK_BYTES = 2L * 1024L * 1024L * 1024L // 2 GB limit matching rules
+    private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+
+    fun isValidPackageName(pkg: String): Boolean =
+        pkg.length in 3..150 && PACKAGE_REGEX.matches(pkg)
+
+    fun isValidHttpsUrl(url: String): Boolean =
+        url.startsWith("https://") && url.length >= 10 && !url.contains(" ")
+
+    fun buildSearchKeywords(appName: String, developerName: String, description: String, packageName: String): List<String> {
+        val raw = "$appName $developerName $packageName $description"
+        return raw.lowercase()
+            .split(Regex("[^\\p{L}\\p{N}_]+"))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinct()
+            .take(40)
+    }
+
+    suspend fun inspectUri(context: Context, uri: Uri, displayName: String?): Result<InspectedApk> =
+        withContext(Dispatchers.IO) {
+            val inspectDir = File(context.cacheDir, "apk_inspect").apply { mkdirs() }
+            val tempFile = File(inspectDir, "inspect_${System.currentTimeMillis()}.apk")
+            try {
+                val resolver = context.contentResolver
+                val digest = MessageDigest.getInstance("SHA-256")
+                var totalBytes = 0L
+
+                resolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            totalBytes += read
+                            if (totalBytes > MAX_APK_BYTES) {
+                                return@withContext Result.failure(IllegalArgumentException("APK exceeds maximum size limit"))
+                            }
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                } ?: return@withContext Result.failure(IllegalStateException("Unable to open selected file"))
+
+                if (totalBytes < 100) {
+                    return@withContext Result.failure(IllegalArgumentException("File is too small to be a valid APK"))
+                }
+
+                // 1. Magic byte check (PK\x03\x04 ZIP header — do not trust file extension alone)
+                val header = ByteArray(4)
+                tempFile.inputStream().use { it.read(header) }
+                val isZipMagic = header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+                if (!isZipMagic) {
+                    return@withContext Result.failure(IllegalArgumentException("Invalid APK signature (not a ZIP/APK archive)"))
+                }
+
+                // 2. Verify AndroidManifest.xml exists inside the archive
+                var hasManifest = false
+                ZipInputStream(tempFile.inputStream().buffered()).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (entry.name == "AndroidManifest.xml") {
+                            hasManifest = true
+                            break
+                        }
+                        entry = zis.nextEntry
+                    }
+                }
+                if (!hasManifest) {
+                    return@withContext Result.failure(IllegalArgumentException("Archive does not contain AndroidManifest.xml"))
+                }
+
+                // 3. Parse real PackageInfo via Android PackageManager
+                val pm = context.packageManager
+                val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageArchiveInfo(
+                        tempFile.absolutePath,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(tempFile.absolutePath, PackageManager.GET_META_DATA)
+                } ?: return@withContext Result.failure(IllegalArgumentException("Failed to parse Android package metadata"))
+
+                val appInfo = pkgInfo.applicationInfo
+                appInfo?.sourceDir = tempFile.absolutePath
+                appInfo?.publicSourceDir = tempFile.absolutePath
+
+                val packageName = pkgInfo.packageName ?: ""
+                if (!isValidPackageName(packageName)) {
+                    return@withContext Result.failure(IllegalArgumentException("Invalid packageName in APK: $packageName"))
+                }
+                val versionCode = PackageInfoCompat.getLongVersionCode(pkgInfo).coerceAtLeast(1L)
+                val versionName = pkgInfo.versionName?.takeIf { it.isNotBlank() } ?: "1.0.0"
+                val minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    (appInfo?.minSdkVersion ?: 24).toLong().coerceIn(21L, 36L)
+                } else {
+                    24L
+                }
+                val label = appInfo?.loadLabel(pm)?.toString()?.trim().orEmpty()
+                val sha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
+
+                Result.success(
+                    InspectedApk(
+                        packageName = packageName,
+                        versionName = versionName,
+                        versionCode = versionCode,
+                        minSdk = minSdk,
+                        sizeBytes = totalBytes,
+                        sha256 = sha256Hex,
+                        appLabel = label,
+                        fileName = displayName ?: "$packageName.apk"
+                    )
+                )
+            } catch (e: Exception) {
+                Result.failure(e)
+            } finally {
+                tempFile.delete()
+            }
+        }
+}

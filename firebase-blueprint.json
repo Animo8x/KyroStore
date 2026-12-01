@@ -1,0 +1,293 @@
+{
+  "entities": {
+    "PublisherProfile": {
+      "title": "PublisherProfile",
+      "description": "Registered KyroStore publisher profile tied to a Google-authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the publisher."
+        },
+        "username": {
+          "type": "string",
+          "description": "Unique publisher handle (3-30 chars)."
+        },
+        "usernameLower": {
+          "type": "string",
+          "description": "Lowercase unique handle used for uniqueness lookup."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public developer or studio display name."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Optional short publisher bio."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) of last profile update."
+        }
+      },
+      "required": [
+        "userId",
+        "username",
+        "usernameLower",
+        "displayName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Reservation record guaranteeing unique publisher usernames.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "usernameLower": {
+          "type": "string",
+          "description": "Lowercase claimed username."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when username was claimed."
+        }
+      },
+      "required": [
+        "userId",
+        "usernameLower",
+        "createdAt"
+      ]
+    },
+    "StoreApp": {
+      "title": "StoreApp",
+      "description": "Android application published in KyroStore with verified APK metadata and publisher ownership.",
+      "type": "object",
+      "properties": {
+        "publisherId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the app owner."
+        },
+        "publisherUsername": {
+          "type": "string",
+          "description": "Publisher username."
+        },
+        "appName": {
+          "type": "string",
+          "description": "Display name of the app."
+        },
+        "developerName": {
+          "type": "string",
+          "description": "Developer or publisher display name."
+        },
+        "packageName": {
+          "type": "string",
+          "description": "Immutable Android applicationId / package name."
+        },
+        "description": {
+          "type": "string",
+          "description": "Full store description."
+        },
+        "whatsNew": {
+          "type": "string",
+          "description": "Optional release notes for the latest version."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["GAMES", "PRODUCTIVITY", "TOOLS", "SOCIAL", "EDUCATION", "MEDIA", "UTILITIES", "FINANCE"],
+          "description": "Store category."
+        },
+        "ageRating": {
+          "type": "string",
+          "enum": ["EVERYONE", "AGE_7", "AGE_12", "AGE_16", "AGE_18"],
+          "description": "Age rating selected by publisher."
+        },
+        "iconUrl": {
+          "type": "string",
+          "description": "HTTPS URL for app icon image."
+        },
+        "screenshotUrls": {
+          "type": "array",
+          "description": "Up to 8 HTTPS URLs for app screenshots."
+        },
+        "apkUrl": {
+          "type": "string",
+          "description": "HTTPS URL for downloadable APK file."
+        },
+        "apkSizeBytes": {
+          "type": "integer",
+          "description": "APK file size in bytes."
+        },
+        "apkSha256": {
+          "type": "string",
+          "description": "Optional SHA-256 checksum of APK."
+        },
+        "versionName": {
+          "type": "string",
+          "description": "Human-readable version name (e.g., 1.2.0)."
+        },
+        "versionCode": {
+          "type": "integer",
+          "description": "Monotonically increasing integer version code."
+        },
+        "minSdk": {
+          "type": "integer",
+          "description": "Minimum Android API level."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PUBLISHED", "UNPUBLISHED"],
+          "description": "Publication visibility state."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether the app is highlighted in Featured."
+        },
+        "downloadCount": {
+          "type": "integer",
+          "description": "Total completed downloads."
+        },
+        "ratingSum": {
+          "type": "integer",
+          "description": "Sum of all star ratings."
+        },
+        "ratingCount": {
+          "type": "integer",
+          "description": "Total number of user reviews."
+        },
+        "averageRating": {
+          "type": "number",
+          "description": "Computed average star rating (0.0 to 5.0)."
+        },
+        "searchKeywords": {
+          "type": "array",
+          "description": "Normalized search tokens derived from appName, developerName, and description."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) of initial publish."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) of latest update."
+        }
+      },
+      "required": [
+        "publisherId",
+        "publisherUsername",
+        "appName",
+        "developerName",
+        "packageName",
+        "description",
+        "category",
+        "ageRating",
+        "iconUrl",
+        "screenshotUrls",
+        "apkUrl",
+        "apkSizeBytes",
+        "versionName",
+        "versionCode",
+        "minSdk",
+        "status",
+        "featured",
+        "downloadCount",
+        "ratingSum",
+        "ratingCount",
+        "averageRating",
+        "searchKeywords",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppReview": {
+      "title": "AppReview",
+      "description": "Single user review per account for a published store app.",
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "description": "Target app document ID."
+        },
+        "userId": {
+          "type": "string",
+          "description": "Reviewer Firebase Auth UID."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Reviewer display name."
+        },
+        "rating": {
+          "type": "integer",
+          "description": "Star rating from 1 to 5."
+        },
+        "comment": {
+          "type": "string",
+          "description": "Review text."
+        },
+        "versionName": {
+          "type": "string",
+          "description": "App version reviewed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when review was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp()) when review was last updated."
+        }
+      },
+      "required": [
+        "appId",
+        "userId",
+        "authorName",
+        "rating",
+        "comment",
+        "versionName",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/publishers/{userId}": {
+      "schema": {
+        "$ref": "#/entities/PublisherProfile"
+      },
+      "description": "Private-isolated publisher profile documents."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": {
+        "$ref": "#/entities/UsernameClaim"
+      },
+      "description": "Unique handle reservation documents."
+    },
+    "/apps/{appId}": {
+      "schema": {
+        "$ref": "#/entities/StoreApp"
+      },
+      "description": "Store applications catalog with strict publisher ownership."
+    },
+    "/apps/{appId}/reviews/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AppReview"
+      },
+      "description": "Per-user reviews subcollection (one review per user per app)."
+    }
+  }
+}

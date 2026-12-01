@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="downloaded_apks_external"
+        path="Download/apks/" />
+    <files-path
+        name="downloaded_apks_internal"
+        path="apks/" />
+    <cache-path
+        name="apk_cache"
+        path="apk_inspect/" />
+</paths>

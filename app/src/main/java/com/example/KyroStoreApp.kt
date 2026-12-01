@@ -1,0 +1,64 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import com.example.data.local.DownloadDatabase
+import com.example.data.repository.PublisherRepository
+import com.example.data.repository.StoreRepository
+import com.example.download.ApkDownloadService
+import com.example.download.DownloadController
+import com.example.system.ConnectivityObserver
+import com.google.firebase.firestore.FirebaseFirestore
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+class KyroContainer(context: Context) {
+    private val appContext = context.applicationContext
+
+    val firestore: FirebaseFirestore by lazy {
+        FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id))
+    }
+
+    val downloadHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    val downloadDatabase: DownloadDatabase by lazy {
+        Room.databaseBuilder(
+            appContext,
+            DownloadDatabase::class.java,
+            "kyrostore_downloads.db"
+        ).build()
+    }
+
+    val connectivityObserver: ConnectivityObserver by lazy {
+        ConnectivityObserver(appContext)
+    }
+
+    val storeRepository: StoreRepository by lazy {
+        StoreRepository(firestore)
+    }
+
+    val publisherRepository: PublisherRepository by lazy {
+        PublisherRepository(firestore, downloadHttpClient, appContext)
+    }
+
+    val downloadController: DownloadController by lazy {
+        DownloadController(appContext, downloadDatabase.downloadDao())
+    }
+}
+
+class KyroStoreApp : Application() {
+    val container: KyroContainer by lazy { KyroContainer(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        ApkDownloadService.ensureChannel(this)
+    }
+}

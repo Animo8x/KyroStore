@@ -1,0 +1,380 @@
+package com.example
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.local.DownloadStatus
+import com.example.data.model.StoreApp
+import com.example.download.ApkDownloadService
+import com.example.ui.components.OfflineScreen
+import com.example.ui.screens.AppDetailScreen
+import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.PublishAppFormScreen
+import com.example.ui.screens.PublishFormMode
+import com.example.ui.screens.PublisherPortalRoute
+import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.KyroStoreTheme
+import com.example.ui.viewmodel.AppDetailViewModel
+import com.example.ui.viewmodel.DownloadsViewModel
+import com.example.ui.viewmodel.StoreViewModel
+
+object Routes {
+    const val HOME = "home"
+    const val SEARCH = "search"
+    const val DOWNLOADS = "downloads"
+    const val SETTINGS = "settings"
+    const val DETAIL = "detail/{appId}"
+    const val PUBLISHER = "publisher"
+    const val PUBLISH_FORM = "publish_form/{mode}"
+
+    fun detail(appId: String) = "detail/$appId"
+    fun publishForm(mode: PublishFormMode) = "publish_form/${mode.name}"
+}
+
+private data class TopLevelTab(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+)
+
+class MainActivity : ComponentActivity() {
+    private val pendingOpenAppId = mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        extractDeepLinkAppId(intent)
+        setContent {
+            KyroStoreTheme {
+                KyroStoreRoot(
+                    deepLinkAppId = pendingOpenAppId.value,
+                    onConsumeDeepLink = { pendingOpenAppId.value = null }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractDeepLinkAppId(intent)
+    }
+
+    private fun extractDeepLinkAppId(intent: Intent?) {
+        val appId = intent?.getStringExtra(ApkDownloadService.EXTRA_OPEN_APP_ID)
+        if (!appId.isNullOrBlank()) {
+            pendingOpenAppId.value = appId
+        }
+    }
+}
+
+@Composable
+private fun KyroStoreRoot(
+    deepLinkAppId: String?,
+    onConsumeDeepLink: () -> Unit
+) {
+    val storeViewModel: StoreViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) as KyroStoreApp
+                StoreViewModel(
+                    storeRepository = app.container.storeRepository,
+                    connectivityObserver = app.container.connectivityObserver,
+                    downloadController = app.container.downloadController
+                )
+            }
+        }
+    )
+
+    val isOnline by storeViewModel.isOnline.collectAsStateWithLifecycle()
+    val downloadsMap by storeViewModel.downloads.collectAsStateWithLifecycle()
+
+    val activeDownloadCount = remember(downloadsMap) {
+        downloadsMap.values.count {
+            it.statusEnum() == DownloadStatus.DOWNLOADING || it.statusEnum() == DownloadStatus.QUEUED
+        }
+    }
+
+    if (!isOnline) {
+        OfflineScreen(
+            onRefreshClick = {
+                storeViewModel.refreshConnectivityAndRetry()
+            }
+        )
+        return
+    }
+
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+
+    // Holds the target StoreApp temporarily when navigating to Update/Edit form
+    var editingStoreApp by remember { mutableStateOf<StoreApp?>(null) }
+
+    LaunchedEffect(deepLinkAppId) {
+        if (!deepLinkAppId.isNullOrBlank()) {
+            navController.navigate(Routes.detail(deepLinkAppId)) {
+                launchSingleTop = true
+            }
+            onConsumeDeepLink()
+        }
+    }
+
+    val tabs = remember {
+        listOf(
+            TopLevelTab(Routes.HOME, R.string.nav_store, Icons.Filled.Storefront, Icons.Outlined.Storefront, "tab_store"),
+            TopLevelTab(Routes.SEARCH, R.string.nav_search, Icons.Filled.Search, Icons.Outlined.Search, "tab_search"),
+            TopLevelTab(Routes.DOWNLOADS, R.string.nav_downloads, Icons.Filled.Download, Icons.Outlined.Download, "tab_downloads"),
+            TopLevelTab(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "tab_settings")
+        )
+    }
+
+    val showTopLevelNav = currentRoute in setOf(Routes.HOME, Routes.SEARCH, Routes.DOWNLOADS, Routes.SETTINGS)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (showTopLevelNav && !useRail) {
+                    NavigationBar {
+                        tabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(Routes.HOME) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    TabIconWithBadge(
+                                        tab = tab,
+                                        selected = selected,
+                                        activeDownloadCount = activeDownloadCount
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (showTopLevelNav && useRail) {
+                    NavigationRail {
+                        tabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(Routes.HOME) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = {
+                                    TabIconWithBadge(
+                                        tab = tab,
+                                        selected = selected,
+                                        activeDownloadCount = activeDownloadCount
+                                    )
+                                },
+                                label = { Text(stringResource(tab.labelRes)) },
+                                modifier = Modifier.testTag(tab.testTag)
+                            )
+                        }
+                    }
+                }
+
+                NavHost(
+                    navController = navController,
+                    startDestination = Routes.HOME,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    composable(Routes.HOME) {
+                        HomeScreen(
+                            storeViewModel = storeViewModel,
+                            onOpenSearch = {
+                                navController.navigate(Routes.SEARCH) {
+                                    popUpTo(Routes.HOME) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            onOpenAppDetail = { appId ->
+                                navController.navigate(Routes.detail(appId))
+                            },
+                            onOpenPublish = {
+                                navController.navigate(Routes.PUBLISHER)
+                            }
+                        )
+                    }
+
+                    composable(Routes.SEARCH) {
+                        SearchScreen(
+                            storeViewModel = storeViewModel,
+                            onOpenAppDetail = { appId ->
+                                navController.navigate(Routes.detail(appId))
+                            }
+                        )
+                    }
+
+                    composable(Routes.DOWNLOADS) {
+                        val downloadsVm: DownloadsViewModel = viewModel(
+                            factory = viewModelFactory {
+                                initializer {
+                                    val app = checkNotNull(this[APPLICATION_KEY]) as KyroStoreApp
+                                    DownloadsViewModel(app.container.downloadController)
+                                }
+                            }
+                        )
+                        DownloadsScreen(
+                            viewModel = downloadsVm,
+                            onOpenAppDetail = { appId ->
+                                navController.navigate(Routes.detail(appId))
+                            }
+                        )
+                    }
+
+                    composable(Routes.SETTINGS) {
+                        SettingsScreen(
+                            onOpenPublisherPortal = {
+                                navController.navigate(Routes.PUBLISHER)
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.DETAIL,
+                        arguments = listOf(navArgument("appId") { type = NavType.StringType })
+                    ) { entry ->
+                        val appId = entry.arguments?.getString("appId").orEmpty()
+                        val detailVm: AppDetailViewModel = viewModel(
+                            key = "detail_$appId",
+                            factory = viewModelFactory {
+                                initializer {
+                                    val app = checkNotNull(this[APPLICATION_KEY]) as KyroStoreApp
+                                    AppDetailViewModel(
+                                        appId = appId,
+                                        storeRepository = app.container.storeRepository,
+                                        downloadController = app.container.downloadController
+                                    )
+                                }
+                            }
+                        )
+                        AppDetailScreen(
+                            viewModel = detailVm,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.PUBLISHER) {
+                        PublisherPortalRoute(
+                            onBack = { navController.popBackStack() },
+                            onOpenPublishForm = { mode, targetApp ->
+                                editingStoreApp = targetApp
+                                navController.navigate(Routes.publishForm(mode))
+                            },
+                            onOpenAppDetail = { appId ->
+                                navController.navigate(Routes.detail(appId))
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.PUBLISH_FORM,
+                        arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                    ) { entry ->
+                        val rawMode = entry.arguments?.getString("mode") ?: PublishFormMode.PUBLISH_NEW.name
+                        val mode = PublishFormMode.entries.firstOrNull { it.name == rawMode }
+                            ?: PublishFormMode.PUBLISH_NEW
+                        PublishAppFormScreen(
+                            mode = mode,
+                            existingApp = editingStoreApp,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabIconWithBadge(
+    tab: TopLevelTab,
+    selected: Boolean,
+    activeDownloadCount: Int
+) {
+    val icon = if (selected) tab.selectedIcon else tab.unselectedIcon
+    if (tab.route == Routes.DOWNLOADS && activeDownloadCount > 0) {
+        BadgedBox(badge = { Badge { Text("$activeDownloadCount") } }) {
+            Icon(icon, contentDescription = stringResource(tab.labelRes))
+        }
+    } else {
+        Icon(icon, contentDescription = stringResource(tab.labelRes))
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "KyroStore",
+  "description": "Android app store (KyroStore / متجر كايرو) for discovering, searching, downloading, installing, reviewing, and publishing Android APK apps in Arabic and English.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
