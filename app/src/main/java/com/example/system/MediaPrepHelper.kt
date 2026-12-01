@@ -3,7 +3,9 @@ package com.example.system
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,7 @@ object MediaPrepHelper {
     private const val MAX_ICON_PX = 512
     private const val MAX_SCREENSHOT_PX = 1280
     private const val SCREENSHOT_JPEG_QUALITY = 88
+    private const val MAX_CLOUD_IMAGE_BYTES = 650_000L
 
     fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(
@@ -87,6 +90,62 @@ object MediaPrepHelper {
         }
     }
 
+    private fun decodeScaledBitmap(context: Context, uri: Uri, maxDimensionPx: Int, preferArgb8888: Boolean): Bitmap {
+        val resolver = context.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decoded = runCatching {
+                val source = ImageDecoder.createSource(resolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val srcW = info.size.width
+                    val srcH = info.size.height
+                    val longest = max(srcW, srcH)
+                    if (longest > maxDimensionPx && longest > 0) {
+                        val ratio = maxDimensionPx.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (srcW * ratio).roundToInt().coerceAtLeast(1),
+                            (srcH * ratio).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, boundsOpts)
+        } ?: throw IllegalStateException("Unable to open selected image")
+
+        val srcWidth = boundsOpts.outWidth
+        val srcHeight = boundsOpts.outHeight
+        if (srcWidth <= 0 || srcHeight <= 0) {
+            throw IllegalArgumentException("Unsupported or unreadable image file")
+        }
+
+        val sampleSize = calculateInSampleSize(srcWidth, srcHeight, maxDimensionPx)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = if (preferArgb8888) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+        }
+
+        val rawBitmap = resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, decodeOpts)
+        } ?: throw IllegalStateException("Failed to decode selected image")
+
+        val currentMax = max(rawBitmap.width, rawBitmap.height)
+        return if (currentMax > maxDimensionPx) {
+            val ratio = maxDimensionPx.toFloat() / currentMax.toFloat()
+            val targetW = (rawBitmap.width * ratio).roundToInt().coerceAtLeast(1)
+            val targetH = (rawBitmap.height * ratio).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true)
+            if (scaled !== rawBitmap) rawBitmap.recycle()
+            scaled
+        } else {
+            rawBitmap
+        }
+    }
+
     private fun prepareImage(
         context: Context,
         uri: Uri,
@@ -103,50 +162,19 @@ object MediaPrepHelper {
             dir.listFiles()?.filter { it.name.startsWith("pending_icon_") }?.forEach { it.delete() }
         }
         val outFile = File(dir, "${filePrefix}_${System.nanoTime()}.$extension")
-        var decodedBitmap: Bitmap? = null
-        var scaledBitmap: Bitmap? = null
+        var workingBitmap: Bitmap? = null
         return try {
-            val resolver = context.contentResolver
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, boundsOpts)
-            } ?: return Result.failure(IllegalStateException("Unable to open selected image"))
-
-            val srcWidth = boundsOpts.outWidth
-            val srcHeight = boundsOpts.outHeight
-            if (srcWidth <= 0 || srcHeight <= 0) {
-                return Result.failure(IllegalArgumentException("Unsupported or unreadable image file"))
-            }
-
-            val sampleSize = calculateInSampleSize(srcWidth, srcHeight, maxDimensionPx)
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = if (outputFormat == Bitmap.CompressFormat.PNG) {
-                    Bitmap.Config.ARGB_8888
-                } else {
-                    Bitmap.Config.RGB_565
-                }
-            }
-
-            decodedBitmap = resolver.openInputStream(uri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, decodeOpts)
-            } ?: return Result.failure(IllegalStateException("Failed to decode selected image"))
-
-            val currentMax = max(decodedBitmap.width, decodedBitmap.height)
-            val targetBitmap = if (currentMax > maxDimensionPx) {
-                val ratio = maxDimensionPx.toFloat() / currentMax.toFloat()
-                val targetW = (decodedBitmap.width * ratio).roundToInt().coerceAtLeast(1)
-                val targetH = (decodedBitmap.height * ratio).roundToInt().coerceAtLeast(1)
-                scaledBitmap = Bitmap.createScaledBitmap(decodedBitmap, targetW, targetH, true)
-                scaledBitmap
-            } else {
-                decodedBitmap
-            }
+            workingBitmap = decodeScaledBitmap(
+                context = context,
+                uri = uri,
+                maxDimensionPx = maxDimensionPx,
+                preferArgb8888 = (outputFormat == Bitmap.CompressFormat.PNG)
+            )
 
             var finalMime = mimeType
             var finalExt = extension
             FileOutputStream(outFile).use { fos ->
-                if (!targetBitmap.compress(outputFormat, quality, fos)) {
+                if (!workingBitmap.compress(outputFormat, quality, fos)) {
                     throw IllegalStateException("Failed to encode image")
                 }
                 fos.flush()
@@ -154,17 +182,41 @@ object MediaPrepHelper {
 
             // Guarantee image payload fits comfortably inside cloud media limits (<= 650 KB)
             var finalFile = outFile
-            if (finalFile.length() > 650_000L) {
+            if (finalFile.length() > MAX_CLOUD_IMAGE_BYTES) {
                 val fallbackFile = File(dir, "${filePrefix}_${System.nanoTime()}.jpg")
                 var jpegQuality = 85
-                while (jpegQuality >= 55) {
+                var compressedOk = false
+                while (jpegQuality >= 45) {
                     FileOutputStream(fallbackFile).use { fos ->
-                        targetBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, fos)
+                        workingBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, fos)
                         fos.flush()
                     }
-                    if (fallbackFile.length() <= 650_000L) break
+                    if (fallbackFile.length() <= MAX_CLOUD_IMAGE_BYTES) {
+                        compressedOk = true
+                        break
+                    }
                     jpegQuality -= 10
                 }
+
+                // If still oversized, progressively reduce dimensions
+                var scaleAttempt = 0
+                while (!compressedOk && scaleAttempt < 4) {
+                    scaleAttempt++
+                    val nextW = (workingBitmap!!.width * 0.75f).roundToInt().coerceAtLeast(64)
+                    val nextH = (workingBitmap.height * 0.75f).roundToInt().coerceAtLeast(64)
+                    val smaller = Bitmap.createScaledBitmap(workingBitmap, nextW, nextH, true)
+                    if (smaller !== workingBitmap) workingBitmap.recycle()
+                    workingBitmap = smaller
+                    FileOutputStream(fallbackFile).use { fos ->
+                        workingBitmap.compress(Bitmap.CompressFormat.JPEG, 70, fos)
+                        fos.flush()
+                    }
+                    if (fallbackFile.length() <= MAX_CLOUD_IMAGE_BYTES) {
+                        compressedOk = true
+                        break
+                    }
+                }
+
                 outFile.delete()
                 finalFile = fallbackFile
                 finalMime = "image/jpeg"
@@ -187,10 +239,7 @@ object MediaPrepHelper {
             outFile.delete()
             Result.failure(t)
         } finally {
-            if (scaledBitmap != null && scaledBitmap !== decodedBitmap) {
-                scaledBitmap?.recycle()
-            }
-            decodedBitmap?.recycle()
+            workingBitmap?.recycle()
         }
     }
 

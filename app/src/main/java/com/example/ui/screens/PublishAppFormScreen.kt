@@ -3,10 +3,12 @@ package com.example.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,11 +19,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,7 +46,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -52,6 +61,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.KyroStoreApp
 import com.example.R
 import com.example.data.model.AgeRating
@@ -92,7 +103,8 @@ fun PublishAppFormScreen(
     val inspectedApk by viewModel.inspectedApk.collectAsStateWithLifecycle()
     val pendingIcon by viewModel.pendingIcon.collectAsStateWithLifecycle()
     val pendingScreenshots by viewModel.pendingScreenshots.collectAsStateWithLifecycle()
-    val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
+    val imageUploadState by viewModel.imageUploadState.collectAsStateWithLifecycle()
+    val apkUploadState by viewModel.apkUploadState.collectAsStateWithLifecycle()
     val errorMsg by viewModel.errorMessage.collectAsStateWithLifecycle()
     val profile = (profileState as? UiState.Success)?.data
 
@@ -170,11 +182,13 @@ fun PublishAppFormScreen(
     val selectedAgeRating = AgeRating.fromRaw(selectedAgeRatingName)
 
     val invalidApkMsg = stringResource(R.string.form_apk_invalid)
-    val validationHttpsMsg = stringResource(R.string.form_validation_https)
     val validationPendingUploadMsg = stringResource(R.string.form_validation_pending_upload)
     val validationDescMsg = stringResource(R.string.form_validation_description)
     val validationPkgMsg = stringResource(R.string.form_validation_package)
     val validationFieldsMsg = stringResource(R.string.form_validation_fields)
+    val validationIconUrlMsg = stringResource(R.string.form_validation_icon_url)
+    val validationApkUrlMsg = stringResource(R.string.form_validation_apk_url)
+    val validationApkSizeMsg = stringResource(R.string.form_validation_apk_size)
 
     val apkPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -223,8 +237,9 @@ fun PublishAppFormScreen(
         }
     }
 
+    // SAF OpenDocument / OpenMultipleDocuments lets users pick images from Downloads, Files, Drive, AND Photos/Gallery
     val iconPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             localError = null
@@ -240,13 +255,13 @@ fun PublishAppFormScreen(
     }
 
     val screenshotsPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(8)
+        ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             localError = null
             viewModel.prepareScreenshotUris(
                 context = context,
-                uris = uris,
+                uris = uris.take(8),
                 packageNameHint = packageName,
                 versionCodeHint = versionCodeText
             ) { err ->
@@ -260,6 +275,13 @@ fun PublishAppFormScreen(
         PublishFormMode.UPDATE_VERSION -> stringResource(R.string.form_update_title)
         PublishFormMode.EDIT_INFO -> stringResource(R.string.form_edit_title)
     }
+
+    val normalizedPreviewIconUrl = ApkInspector.normalizeHttpsUrl(iconUrl)
+    val validPreviewScreenshots = screenshotsText.lines()
+        .map { ApkInspector.normalizeHttpsUrl(it) }
+        .filter { ApkInspector.isValidHttpsUrl(it) }
+        .distinct()
+        .take(8)
 
     Scaffold(
         topBar = {
@@ -295,7 +317,8 @@ fun PublishAppFormScreen(
                         pendingScreenshots = pendingScreenshots,
                         isPreparingMedia = isPreparingMedia,
                         isFormBusy = isBusy,
-                        uploadState = uploadState,
+                        imageUploadState = imageUploadState,
+                        apkUploadState = apkUploadState,
                         apkInspectionSummary = apkInspectionSummary,
                         onPickApk = {
                             runCatching {
@@ -306,18 +329,14 @@ fun PublishAppFormScreen(
                         },
                         onPickIcon = {
                             runCatching {
-                                iconPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                iconPicker.launch(arrayOf("image/*"))
                             }.onFailure { err ->
                                 localError = err.localizedMessage
                             }
                         },
                         onPickScreenshots = {
                             runCatching {
-                                screenshotsPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                screenshotsPicker.launch(arrayOf("image/*"))
                             }.onFailure { err ->
                                 localError = err.localizedMessage
                             }
@@ -328,10 +347,16 @@ fun PublishAppFormScreen(
                         },
                         onClearPendingIcon = { viewModel.clearPendingIcon() },
                         onRemovePendingScreenshot = { idx -> viewModel.removePendingScreenshot(idx) },
-                        onUploadAll = {
+                        onUploadImages = {
                             localError = null
-                            viewModel.clearUploadError()
-                            viewModel.uploadPendingMediaSequentially(
+                            viewModel.uploadPendingImages(
+                                packageName = packageName,
+                                versionCodeText = versionCodeText
+                            )
+                        },
+                        onUploadApk = {
+                            localError = null
+                            viewModel.uploadPendingApk(
                                 packageName = packageName,
                                 versionCodeText = versionCodeText
                             )
@@ -456,30 +481,112 @@ fun PublishAppFormScreen(
             }
 
             item {
-                OutlinedTextField(
-                    value = iconUrl,
-                    onValueChange = { iconUrl = it },
-                    label = { Text(stringResource(R.string.form_icon_url)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("form_icon_url_input")
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = iconUrl,
+                            onValueChange = { iconUrl = it },
+                            label = { Text(stringResource(R.string.form_icon_url)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("form_icon_url_input")
+                        )
+                        if (ApkInspector.isValidHttpsUrl(normalizedPreviewIconUrl)) {
+                            SubcomposeAsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(normalizedPreviewIconUrl)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = stringResource(R.string.form_icon_preview_label),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
+                                loading = {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    }
+                                },
+                                error = {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.BrokenImage,
+                                            contentDescription = stringResource(R.string.form_image_load_failed),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
             item {
-                OutlinedTextField(
-                    value = screenshotsText,
-                    onValueChange = { screenshotsText = it },
-                    label = { Text(stringResource(R.string.form_screenshots_urls)) },
-                    minLines = 2,
-                    maxLines = 5,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("form_screenshots_input")
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = screenshotsText,
+                        onValueChange = { screenshotsText = it },
+                        label = { Text(stringResource(R.string.form_screenshots_urls)) },
+                        minLines = 2,
+                        maxLines = 5,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("form_screenshots_input")
+                    )
+
+                    if (validPreviewScreenshots.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.form_screenshots_preview_label, validPreviewScreenshots.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(validPreviewScreenshots, key = { it }) { shotUrl ->
+                                SubcomposeAsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(shotUrl)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = stringResource(R.string.detail_screenshots),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(76.dp)
+                                        .height(116.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                                    loading = {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        }
+                                    },
+                                    error = {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.BrokenImage,
+                                                contentDescription = stringResource(R.string.form_image_load_failed),
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -567,7 +674,8 @@ fun PublishAppFormScreen(
                 val hasPendingUploads = (inspectedApk?.cachedFilePath?.isNotBlank() == true) ||
                     pendingIcon != null ||
                     pendingScreenshots.isNotEmpty()
-                val submitEnabled = !isBusy && !isPreparingMedia && !uploadState.isUploading
+                val anyLaneUploading = imageUploadState.isUploading || apkUploadState.isUploading
+                val submitEnabled = !isBusy && !isPreparingMedia && !anyLaneUploading
 
                 Button(
                     onClick = {
@@ -577,7 +685,13 @@ fun PublishAppFormScreen(
                         val parsedVersionCode = versionCodeText.toLongOrNull() ?: 0L
                         val parsedSize = apkSizeText.toLongOrNull() ?: 0L
                         val parsedMinSdk = minSdkText.toLongOrNull() ?: 24L
-                        val screens = screenshotsText.lines().map { it.trim() }.filter { it.isNotBlank() }.take(8)
+                        val normIcon = ApkInspector.normalizeHttpsUrl(iconUrl)
+                        val normApk = ApkInspector.normalizeHttpsUrl(apkUrl)
+                        val screens = screenshotsText.lines()
+                            .map { ApkInspector.normalizeHttpsUrl(it) }
+                            .filter { it.isNotBlank() }
+                            .take(8)
+                        val badScreenshotIndex = screens.indexOfFirst { !ApkInspector.isValidHttpsUrl(it) }
 
                         when {
                             !ApkInspector.isValidPackageName(packageName.trim()) -> {
@@ -591,18 +705,39 @@ fun PublishAppFormScreen(
                             appName.trim().length < 2 ||
                                 developerName.trim().length < 2 ||
                                 versionName.isBlank() ||
-                                parsedVersionCode < 1L ||
-                                parsedSize <= 0L -> {
+                                parsedVersionCode < 1L -> {
                                 localError = validationFieldsMsg
                                 return@Button
                             }
-                            !ApkInspector.isValidHttpsUrl(iconUrl.trim()) ||
-                                !ApkInspector.isValidHttpsUrl(apkUrl.trim()) ||
-                                screens.any { !ApkInspector.isValidHttpsUrl(it) } -> {
+                            parsedSize <= 0L -> {
                                 localError = if (hasPendingUploads) {
                                     validationPendingUploadMsg
                                 } else {
-                                    validationHttpsMsg
+                                    validationApkSizeMsg
+                                }
+                                return@Button
+                            }
+                            !ApkInspector.isValidHttpsUrl(normApk) -> {
+                                localError = if (inspectedApk?.cachedFilePath?.isNotBlank() == true) {
+                                    validationPendingUploadMsg
+                                } else {
+                                    validationApkUrlMsg
+                                }
+                                return@Button
+                            }
+                            !ApkInspector.isValidHttpsUrl(normIcon) -> {
+                                localError = if (pendingIcon != null) {
+                                    validationPendingUploadMsg
+                                } else {
+                                    validationIconUrlMsg
+                                }
+                                return@Button
+                            }
+                            badScreenshotIndex >= 0 -> {
+                                localError = if (pendingScreenshots.isNotEmpty()) {
+                                    validationPendingUploadMsg
+                                } else {
+                                    context.getString(R.string.form_validation_screenshots_url, badScreenshotIndex + 1)
                                 }
                                 return@Button
                             }
@@ -631,9 +766,9 @@ fun PublishAppFormScreen(
                                     whatsNew = whatsNew,
                                     category = selectedCategory,
                                     ageRating = selectedAgeRating,
-                                    iconUrl = iconUrl,
+                                    iconUrl = normIcon,
                                     screenshotUrls = screens,
-                                    apkUrl = apkUrl,
+                                    apkUrl = normApk,
                                     apkSizeBytes = parsedSize,
                                     apkSha256 = apkSha256,
                                     versionName = versionName,
@@ -655,9 +790,9 @@ fun PublishAppFormScreen(
                                     whatsNew = whatsNew,
                                     category = selectedCategory,
                                     ageRating = selectedAgeRating,
-                                    iconUrl = iconUrl,
+                                    iconUrl = normIcon,
                                     screenshotUrls = screens,
-                                    apkUrl = apkUrl,
+                                    apkUrl = normApk,
                                     apkSizeBytes = parsedSize,
                                     apkSha256 = apkSha256,
                                     versionName = versionName,

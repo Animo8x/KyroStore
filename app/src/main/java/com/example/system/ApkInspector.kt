@@ -32,8 +32,21 @@ object ApkInspector {
     fun isValidPackageName(pkg: String): Boolean =
         pkg.length in 3..150 && PACKAGE_REGEX.matches(pkg)
 
-    fun isValidHttpsUrl(url: String): Boolean =
-        url.startsWith("https://") && url.length >= 10 && !url.contains(" ")
+    fun normalizeHttpsUrl(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("https://", ignoreCase = true)) {
+            "https://" + trimmed.substring(8)
+        } else {
+            trimmed
+        }
+    }
+
+    fun isValidHttpsUrl(url: String): Boolean {
+        val normalized = normalizeHttpsUrl(url)
+        return normalized.startsWith("https://") &&
+            normalized.length in 10..2048 &&
+            !normalized.any { it.isWhitespace() }
+    }
 
     fun buildSearchKeywords(appName: String, developerName: String, description: String, packageName: String): List<String> {
         val raw = "$appName $developerName $packageName $description"

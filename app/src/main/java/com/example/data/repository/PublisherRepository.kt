@@ -20,6 +20,9 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
@@ -41,6 +44,7 @@ import java.io.FileInputStream
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class StorageUploadException(
     val httpCode: Int,
@@ -188,13 +192,15 @@ class PublisherRepository(
         val docRef = db.collection("apps").document()
         return try {
             val uid = requireUserId()
-            val cleanScreenshots = screenshotUrls.map { it.trim() }.filter { it.isNotBlank() }.take(8)
+            val cleanScreenshots = screenshotUrls.map { ApkInspector.normalizeHttpsUrl(it) }.filter { it.isNotBlank() }.take(8)
+            val normIcon = ApkInspector.normalizeHttpsUrl(iconUrl)
+            val normApk = ApkInspector.normalizeHttpsUrl(apkUrl)
             require(appName.trim().length in 2..80)
             require(developerName.trim().length in 2..80)
             require(ApkInspector.isValidPackageName(packageName.trim()))
             require(description.trim().length in 10..4000)
-            require(ApkInspector.isValidHttpsUrl(iconUrl.trim()))
-            require(ApkInspector.isValidHttpsUrl(apkUrl.trim()))
+            require(ApkInspector.isValidHttpsUrl(normIcon))
+            require(ApkInspector.isValidHttpsUrl(normApk))
             require(cleanScreenshots.all { ApkInspector.isValidHttpsUrl(it) })
             require(apkSizeBytes > 0L)
             require(versionName.trim().length in 1..40)
@@ -217,9 +223,9 @@ class PublisherRepository(
                 whatsNew = whatsNew.trim(),
                 category = category.name,
                 ageRating = ageRating.name,
-                iconUrl = iconUrl.trim(),
+                iconUrl = normIcon,
                 screenshotUrls = cleanScreenshots,
-                apkUrl = apkUrl.trim(),
+                apkUrl = normApk,
                 apkSizeBytes = apkSizeBytes,
                 apkSha256 = apkSha256.trim(),
                 versionName = versionName.trim(),
@@ -265,12 +271,14 @@ class PublisherRepository(
                 "New versionCode ($versionCode) cannot be lower than current (${existingApp.versionCode})."
             }
 
-            val cleanScreenshots = screenshotUrls.map { it.trim() }.filter { it.isNotBlank() }.take(8)
+            val cleanScreenshots = screenshotUrls.map { ApkInspector.normalizeHttpsUrl(it) }.filter { it.isNotBlank() }.take(8)
+            val normIcon = ApkInspector.normalizeHttpsUrl(iconUrl)
+            val normApk = ApkInspector.normalizeHttpsUrl(apkUrl)
             require(appName.trim().length in 2..80)
             require(developerName.trim().length in 2..80)
             require(description.trim().length in 10..4000)
-            require(ApkInspector.isValidHttpsUrl(iconUrl.trim()))
-            require(ApkInspector.isValidHttpsUrl(apkUrl.trim()))
+            require(ApkInspector.isValidHttpsUrl(normIcon))
+            require(ApkInspector.isValidHttpsUrl(normApk))
             require(cleanScreenshots.all { ApkInspector.isValidHttpsUrl(it) })
             require(apkSizeBytes > 0L)
             require(versionName.trim().length in 1..40)
@@ -290,9 +298,9 @@ class PublisherRepository(
                 "whatsNew" to whatsNew.trim(),
                 "category" to category.name,
                 "ageRating" to ageRating.name,
-                "iconUrl" to iconUrl.trim(),
+                "iconUrl" to normIcon,
                 "screenshotUrls" to cleanScreenshots,
-                "apkUrl" to apkUrl.trim(),
+                "apkUrl" to normApk,
                 "apkSizeBytes" to apkSizeBytes,
                 "apkSha256" to apkSha256.trim(),
                 "versionName" to versionName.trim(),
@@ -329,22 +337,76 @@ class PublisherRepository(
     }
 
     @Volatile
+    private var resolvedStorageBucket: String? = null
+
+    @Volatile
     private var storageBucketMissing: Boolean = false
 
     private val uploadHttpClient: OkHttpClient by lazy {
         httpClient.newBuilder()
-            .connectTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.MINUTES)
             .writeTimeout(10, TimeUnit.MINUTES)
             .callTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
 
+    private fun probeAvailableStorageBucket(idToken: String): String? {
+        resolvedStorageBucket?.let { return it }
+        if (storageBucketMissing) return null
+
+        val configuredBucket = appContext.getString(R.string.google_storage_bucket).trim()
+        if (configuredBucket.isBlank()) {
+            storageBucketMissing = true
+            return null
+        }
+
+        val projectId = appContext.getString(R.string.project_id).trim()
+        val bucketsToTry = buildList {
+            add(configuredBucket)
+            if (configuredBucket.endsWith(".firebasestorage.app") && projectId.isNotBlank()) {
+                val legacy = "$projectId.appspot.com"
+                if (legacy != configuredBucket) add(legacy)
+            }
+        }
+
+        val probeClient = uploadHttpClient.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+
+        var sawDefiniteMissing = false
+        for (bucket in bucketsToTry) {
+            val probeUrl = "https://firebasestorage.googleapis.com/v0/b/$bucket/o?maxResults=1"
+            val req = Request.Builder()
+                .url(probeUrl)
+                .get()
+                .addHeader("Authorization", "Firebase $idToken")
+                .addHeader("x-firebase-gmpid", appContext.getString(R.string.google_app_id))
+                .build()
+            val code = runCatching {
+                probeClient.newCall(req).execute().use { it.code }
+            }.getOrDefault(-1)
+
+            if (code in 200..299) {
+                resolvedStorageBucket = bucket
+                return bucket
+            }
+            if (code == 404 || code == 403) {
+                sawDefiniteMissing = true
+            }
+        }
+
+        if (sawDefiniteMissing) {
+            storageBucketMissing = true
+        }
+        return null
+    }
+
     /**
-     * Streams a prepared local file (APK, icon, or screenshot) directly to Firebase Storage
-     * with real byte-level progress. If Firebase Storage is not provisioned on the project
-     * (HTTP 404/403), automatically uploads to Firestore Cloud Media (for images) or chunked
-     * Firestore APK Storage (up to 30 MB) so publishing works seamlessly out of the box.
+     * Probes Firebase Storage with a 0-byte GET before attempting a streaming upload (so non-existent
+     * Storage buckets never trigger HTTP/2 RST_STREAM mid-body). When Storage is unprovisioned,
+     * uploads seamlessly to Firestore Cloud Media (images) or chunked Firestore APK Hosting (up to 50 MB).
      */
     suspend fun uploadFileToFirebaseStorage(
         file: File,
@@ -364,71 +426,44 @@ class PublisherRepository(
             val totalBytes = file.length()
             onProgress(0L, totalBytes)
 
-            val configuredBucket = appContext.getString(R.string.google_storage_bucket).trim()
-            if (configuredBucket.isNotBlank() && !storageBucketMissing) {
-                val projectId = appContext.getString(R.string.project_id).trim()
-                val bucketsToTry = buildList {
-                    add(configuredBucket)
-                    if (configuredBucket.endsWith(".firebasestorage.app") && projectId.isNotBlank()) {
-                        val legacy = "$projectId.appspot.com"
-                        if (legacy != configuredBucket) add(legacy)
+            val idToken = auth.currentUser?.getIdToken(false)?.await()?.token
+                ?: return@withContext Result.failure(StorageUploadException(401, "Missing auth token"))
+
+            val activeBucket = probeAvailableStorageBucket(idToken)
+            if (activeBucket != null) {
+                val attempt = executeStreamingUpload(
+                    file = file,
+                    bucket = activeBucket,
+                    objectPath = objectPath,
+                    mimeType = mimeType,
+                    idToken = idToken,
+                    onProgress = onProgress
+                )
+                if (attempt.isSuccess) return@withContext attempt
+
+                val failure = attempt.exceptionOrNull()
+                if (failure is StorageUploadException && failure.httpCode == 401) {
+                    val refreshed = auth.currentUser?.getIdToken(true)?.await()?.token
+                    if (!refreshed.isNullOrBlank()) {
+                        val retry = executeStreamingUpload(
+                            file = file,
+                            bucket = activeBucket,
+                            objectPath = objectPath,
+                            mimeType = mimeType,
+                            idToken = refreshed,
+                            onProgress = onProgress
+                        )
+                        if (retry.isSuccess) return@withContext retry
                     }
                 }
-
-                var idToken = auth.currentUser?.getIdToken(false)?.await()?.token
-                    ?: return@withContext Result.failure(StorageUploadException(401, "Missing auth token"))
-
-                var lastError: StorageUploadException? = null
-                for (bucket in bucketsToTry) {
-                    val attempt = executeStreamingUpload(
-                        file = file,
-                        bucket = bucket,
-                        objectPath = objectPath,
-                        mimeType = mimeType,
-                        idToken = idToken,
-                        onProgress = onProgress
-                    )
-                    if (attempt.isSuccess) return@withContext attempt
-
-                    val failure = attempt.exceptionOrNull()
-                    if (failure is StorageUploadException && failure.httpCode == 401) {
-                        val refreshed = auth.currentUser?.getIdToken(true)?.await()?.token
-                        if (!refreshed.isNullOrBlank()) {
-                            idToken = refreshed
-                            val retry = executeStreamingUpload(
-                                file = file,
-                                bucket = bucket,
-                                objectPath = objectPath,
-                                mimeType = mimeType,
-                                idToken = idToken,
-                                onProgress = onProgress
-                            )
-                            if (retry.isSuccess) return@withContext retry
-                            lastError = retry.exceptionOrNull() as? StorageUploadException
-                                ?: StorageUploadException(0, retry.exceptionOrNull()?.localizedMessage ?: "Upload failed")
-                            break
-                        }
-                    }
-
-                    lastError = failure as? StorageUploadException
-                        ?: StorageUploadException(0, failure?.localizedMessage ?: "Upload failed")
-
-                    if (lastError.httpCode != 404) {
-                        break
-                    }
+                if (failure is StorageUploadException && failure.httpCode != 404 && failure.httpCode != 403) {
+                    return@withContext Result.failure(failure)
                 }
-
-                if (lastError?.httpCode == 404) {
-                    storageBucketMissing = true
-                }
-
-                // Only fall back automatically when Storage is unprovisioned (404) or blocked (403)
-                if (lastError != null && lastError.httpCode != 404 && lastError.httpCode != 403) {
-                    return@withContext Result.failure(lastError)
-                }
+                storageBucketMissing = true
+                resolvedStorageBucket = null
             }
 
-            // Fallback to Firestore Cloud Media / Chunked APK Hosting
+            // Upload via Firestore Cloud Media / Chunked APK Hosting
             if (mimeType.startsWith("image/")) {
                 uploadImageToFirestoreMedia(uid = uid, file = file, mimeType = mimeType, onProgress = onProgress)
             } else {
@@ -479,9 +514,9 @@ class PublisherRepository(
         onProgress: (Long, Long) -> Unit
     ): Result<String> {
         val total = file.length()
-        val maxFirestoreApkBytes = 30L * 1024L * 1024L // 30 MB
+        val maxFirestoreApkBytes = 50L * 1024L * 1024L // 50 MB
         if (total > maxFirestoreApkBytes) {
-            return Result.failure(StorageUploadException(413, "APK exceeds 30 MB without Firebase Storage"))
+            return Result.failure(StorageUploadException(413, "APK exceeds 50 MB without Firebase Storage"))
         }
         val chunkSize = 450 * 1024 // 450 KB raw -> ~600 KB base64 (< 750 KB rule cap)
         val chunkCount = ((total + chunkSize - 1) / chunkSize).toInt().coerceAtLeast(1)
@@ -500,28 +535,52 @@ class PublisherRepository(
 
         manifestRef.set(manifestPayload).await()
 
-        var uploadedBytes = 0L
+        val uploadedBytes = AtomicLong(0L)
         try {
             FileInputStream(file).use { input ->
-                val buffer = ByteArray(chunkSize)
+                val batchBuffer = ArrayList<Pair<Int, String>>(3)
+                val rawBuf = ByteArray(chunkSize)
+
+                suspend fun flushBatch(batch: List<Pair<Int, String>>, byteSizes: List<Int>) {
+                    coroutineScope {
+                        batch.mapIndexed { i, (chunkIdx, encoded) ->
+                            val chunkBytes = byteSizes[i]
+                            async(Dispatchers.IO) {
+                                val chunkPayload = mapOf(
+                                    "ownerId" to uid,
+                                    "index" to chunkIdx,
+                                    "dataBase64" to encoded
+                                )
+                                manifestRef.collection("chunks").document(chunkIdx.toString()).set(chunkPayload).await()
+                                val current = uploadedBytes.addAndGet(chunkBytes.toLong())
+                                onProgress(current.coerceAtMost(total), total)
+                            }
+                        }.awaitAll()
+                    }
+                }
+
+                val batchSizes = ArrayList<Int>(3)
                 for (index in 0 until chunkCount) {
                     var offset = 0
                     while (offset < chunkSize) {
-                        val read = input.read(buffer, offset, chunkSize - offset)
+                        val read = input.read(rawBuf, offset, chunkSize - offset)
                         if (read <= 0) break
                         offset += read
                     }
                     if (offset <= 0) break
 
-                    val encoded = Base64.encodeToString(buffer, 0, offset, Base64.NO_WRAP)
-                    val chunkPayload = mapOf(
-                        "ownerId" to uid,
-                        "index" to index,
-                        "dataBase64" to encoded
-                    )
-                    manifestRef.collection("chunks").document(index.toString()).set(chunkPayload).await()
-                    uploadedBytes += offset
-                    onProgress(uploadedBytes.coerceAtMost(total), total)
+                    val encoded = Base64.encodeToString(rawBuf, 0, offset, Base64.NO_WRAP)
+                    batchBuffer.add(index to encoded)
+                    batchSizes.add(offset)
+
+                    if (batchBuffer.size >= 3) {
+                        flushBatch(batchBuffer.toList(), batchSizes.toList())
+                        batchBuffer.clear()
+                        batchSizes.clear()
+                    }
+                }
+                if (batchBuffer.isNotEmpty()) {
+                    flushBatch(batchBuffer.toList(), batchSizes.toList())
                 }
             }
             return Result.success(KyroCloudUrls.apkUrl(manifestId))

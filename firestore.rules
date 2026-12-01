@@ -68,10 +68,10 @@ service cloud.firestore {
              (!('whatsNew' in data) || (data.whatsNew is string && data.whatsNew.size() <= 1500)) &&
              isValidCategory(data.category) &&
              isValidAgeRating(data.ageRating) &&
-             isValidHttpsUrl(data.iconUrl, 1000) &&
+             isValidHttpsUrl(data.iconUrl, 2048) &&
              data.screenshotUrls is list && data.screenshotUrls.size() <= 8 &&
-             (data.screenshotUrls.size() == 0 || isValidHttpsUrl(data.screenshotUrls[0], 1000)) &&
-             isValidHttpsUrl(data.apkUrl, 1500) &&
+             (data.screenshotUrls.size() == 0 || isValidHttpsUrl(data.screenshotUrls[0], 2048)) &&
+             isValidHttpsUrl(data.apkUrl, 2048) &&
              data.apkSizeBytes is int && data.apkSizeBytes > 0 && data.apkSizeBytes <= 2147483648 &&
              (!('apkSha256' in data) || (data.apkSha256 is string && data.apkSha256.size() <= 64)) &&
              data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
@@ -292,8 +292,8 @@ service cloud.firestore {
                        incoming().keys().hasAll(['ownerId', 'fileName', 'sizeBytes', 'chunkCount', 'chunkSizeBytes', 'createdAt']) &&
                        incoming().keys().hasOnly(['ownerId', 'fileName', 'sizeBytes', 'chunkCount', 'chunkSizeBytes', 'sha256', 'createdAt']) &&
                        incoming().fileName is string && incoming().fileName.size() >= 1 && incoming().fileName.size() <= 200 &&
-                       incoming().sizeBytes is int && incoming().sizeBytes >= 100 && incoming().sizeBytes <= 31457280 &&
-                       incoming().chunkCount is int && incoming().chunkCount >= 1 && incoming().chunkCount <= 70 &&
+                       incoming().sizeBytes is int && incoming().sizeBytes >= 100 && incoming().sizeBytes <= 52428800 &&
+                       incoming().chunkCount is int && incoming().chunkCount >= 1 && incoming().chunkCount <= 120 &&
                        incoming().chunkSizeBytes is int && incoming().chunkSizeBytes >= 1024 && incoming().chunkSizeBytes <= 524288 &&
                        (!('sha256' in incoming()) || (incoming().sha256 is string && incoming().sha256.size() <= 64)) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time;
@@ -311,7 +311,7 @@ service cloud.firestore {
                          incoming().ownerId == request.auth.uid &&
                          incoming().keys().hasAll(['ownerId', 'index', 'dataBase64']) &&
                          incoming().keys().hasOnly(['ownerId', 'index', 'dataBase64']) &&
-                         incoming().index is int && incoming().index >= 0 && incoming().index <= 69 &&
+                         incoming().index is int && incoming().index >= 0 && incoming().index <= 119 &&
                          incoming().dataBase64 is string && incoming().dataBase64.size() >= 1 && incoming().dataBase64.size() <= 750000 &&
                          exists(/databases/$(database)/documents/apk_manifests/$(manifestId)) &&
                          get(/databases/$(database)/documents/apk_manifests/$(manifestId)).data.ownerId == request.auth.uid;

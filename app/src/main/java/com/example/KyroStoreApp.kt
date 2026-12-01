@@ -29,6 +29,21 @@ class KyroContainer(context: Context) {
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val original = chain.request()
+                val req = if (original.header("User-Agent") == null) {
+                    original.newBuilder()
+                        .header(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                        )
+                        .build()
+                } else {
+                    original
+                }
+                chain.proceed(req)
+            }
             .build()
     }
 

@@ -63,7 +63,8 @@ fun PublishMediaCard(
     pendingScreenshots: List<PreparedMedia>,
     isPreparingMedia: Boolean,
     isFormBusy: Boolean,
-    uploadState: UploadQueueState,
+    imageUploadState: UploadQueueState,
+    apkUploadState: UploadQueueState,
     apkInspectionSummary: String?,
     onPickApk: () -> Unit,
     onPickIcon: () -> Unit,
@@ -71,16 +72,16 @@ fun PublishMediaCard(
     onClearPendingApk: () -> Unit,
     onClearPendingIcon: () -> Unit,
     onRemovePendingScreenshot: (Int) -> Unit,
-    onUploadAll: () -> Unit,
+    onUploadImages: () -> Unit,
+    onUploadApk: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val hasPendingApkFile = inspectedApk?.cachedFilePath?.isNotBlank() == true
-    val pendingCount = (if (hasPendingApkFile) 1 else 0) +
-        (if (pendingIcon != null) 1 else 0) +
-        pendingScreenshots.size
+    val pendingImagesCount = (if (pendingIcon != null) 1 else 0) + pendingScreenshots.size
     val pickerEnabled = !isPreparingMedia && !isFormBusy
-    val removeEnabled = !isPreparingMedia && !uploadState.isUploading && !isFormBusy
+    val removeApkEnabled = !isPreparingMedia && !apkUploadState.isUploading && !isFormBusy
+    val removeImagesEnabled = !isPreparingMedia && !imageUploadState.isUploading && !isFormBusy
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -169,7 +170,7 @@ fun PublishMediaCard(
                 }
             }
 
-            // Pending APK chip
+            // Pending APK chip & independent APK upload lane
             if (hasPendingApkFile && inspectedApk != null) {
                 PendingFileRow(
                     title = stringResource(
@@ -177,10 +178,20 @@ fun PublishMediaCard(
                         FormatUtils.formatBytes(inspectedApk.sizeBytes)
                     ),
                     subtitle = inspectedApk.fileName,
-                    enabled = removeEnabled,
+                    enabled = removeApkEnabled,
                     onRemove = onClearPendingApk
                 )
             }
+
+            UploadLaneStatusSection(
+                state = apkUploadState,
+                pendingCount = if (hasPendingApkFile) 1 else 0,
+                uploadButtonLabel = stringResource(R.string.form_upload_apk_action),
+                doneLabel = stringResource(R.string.form_upload_apk_done),
+                uploadButtonEnabled = pickerEnabled,
+                uploadButtonTag = "form_upload_apk_button",
+                onRetryOrUpload = onUploadApk
+            )
 
             // Pending Icon preview row
             if (pendingIcon != null) {
@@ -226,7 +237,7 @@ fun PublishMediaCard(
                     }
                     IconButton(
                         onClick = onClearPendingIcon,
-                        enabled = removeEnabled,
+                        enabled = removeImagesEnabled,
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Icon(
@@ -266,7 +277,7 @@ fun PublishMediaCard(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                if (removeEnabled) {
+                                if (removeImagesEnabled) {
                                     Surface(
                                         onClick = { onRemovePendingScreenshot(index) },
                                         shape = CircleShape,
@@ -291,130 +302,151 @@ fun PublishMediaCard(
                 }
             }
 
-            // Active sequential upload progress with real byte-level indicator
-            if (uploadState.isUploading) {
-                val hasByteProgress = uploadState.currentFileTotalBytes > 0L && uploadState.bytesUploaded > 0L
-                val progressPercent = (uploadState.currentFileProgress * 100f).toInt().coerceIn(0, 100)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (hasByteProgress) {
-                        LinearProgressIndicator(
-                            progress = { uploadState.overallProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(
-                                R.string.form_uploading_progress,
-                                (uploadState.completedCount + 1).coerceAtMost(uploadState.totalCount.coerceAtLeast(1)),
-                                uploadState.totalCount.coerceAtLeast(1),
-                                uploadState.currentFileLabel
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (uploadState.currentFileTotalBytes > 0L) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(
-                                    R.string.form_uploading_bytes,
-                                    FormatUtils.formatBytes(uploadState.bytesUploaded),
-                                    FormatUtils.formatBytes(uploadState.currentFileTotalBytes),
-                                    progressPercent
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
+            // Independent Images upload lane (never blocked by APK upload)
+            UploadLaneStatusSection(
+                state = imageUploadState,
+                pendingCount = pendingImagesCount,
+                uploadButtonLabel = stringResource(R.string.form_upload_images_action, pendingImagesCount),
+                doneLabel = stringResource(R.string.form_upload_images_done),
+                uploadButtonEnabled = pickerEnabled,
+                uploadButtonTag = "form_upload_storage_button",
+                onRetryOrUpload = onUploadImages
+            )
+        }
+    }
+}
 
-            if (pendingCount > 0 && !uploadState.isUploading) {
-                Button(
-                    onClick = onUploadAll,
-                    enabled = pickerEnabled,
+@Composable
+private fun UploadLaneStatusSection(
+    state: UploadQueueState,
+    pendingCount: Int,
+    uploadButtonLabel: String,
+    doneLabel: String,
+    uploadButtonEnabled: Boolean,
+    uploadButtonTag: String,
+    onRetryOrUpload: () -> Unit
+) {
+    if (state.isUploading) {
+        val hasByteProgress = state.currentFileTotalBytes > 0L && state.bytesUploaded > 0L
+        val progressPercent = (state.currentFileProgress * 100f).toInt().coerceIn(0, 100)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (hasByteProgress) {
+                LinearProgressIndicator(
+                    progress = { state.overallProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .testTag("form_upload_storage_button")
-                ) {
-                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.form_uploading_progress,
+                        (state.completedCount + 1).coerceAtMost(state.totalCount.coerceAtLeast(1)),
+                        state.totalCount.coerceAtLeast(1),
+                        state.currentFileLabel
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (state.currentFileTotalBytes > 0L) {
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.form_upload_to_storage, pendingCount))
-                }
-            }
-
-            if (uploadState.lastUploadSucceeded) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(18.dp)
-                    )
                     Text(
-                        text = stringResource(R.string.form_upload_done),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        fontWeight = FontWeight.Medium
+                        text = stringResource(
+                            R.string.form_uploading_bytes,
+                            FormatUtils.formatBytes(state.bytesUploaded),
+                            FormatUtils.formatBytes(state.currentFileTotalBytes),
+                            progressPercent
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
+        }
+    }
 
-            if (!uploadState.errorDetail.isNullOrBlank()) {
-                val friendlyStorageMsg = when (uploadState.errorHttpCode) {
-                    404 -> stringResource(R.string.form_storage_not_enabled)
-                    403 -> stringResource(R.string.form_storage_permission_denied)
-                    413 -> stringResource(R.string.form_storage_apk_too_large)
-                    401 -> stringResource(R.string.form_storage_auth_expired)
-                    else -> stringResource(R.string.form_storage_error_hint, uploadState.errorDetail)
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = friendlyStorageMsg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
-                }
+    if (pendingCount > 0 && !state.isUploading) {
+        Button(
+            onClick = onRetryOrUpload,
+            enabled = uploadButtonEnabled,
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag(uploadButtonTag)
+        ) {
+            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(uploadButtonLabel)
+        }
+    }
+
+    if (state.lastUploadSucceeded) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = doneLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+
+    if (!state.errorDetail.isNullOrBlank()) {
+        val friendlyStorageMsg = when (state.errorHttpCode) {
+            404 -> stringResource(R.string.form_storage_not_enabled)
+            403 -> stringResource(R.string.form_storage_permission_denied)
+            413 -> stringResource(R.string.form_storage_apk_too_large)
+            401 -> stringResource(R.string.form_storage_auth_expired)
+            else -> stringResource(R.string.form_storage_error_hint, state.errorDetail)
+        }
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = friendlyStorageMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
             }
         }
     }
