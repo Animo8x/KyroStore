@@ -175,10 +175,11 @@
     <string name="form_apk_pkg_mismatch">Package name mismatch! Update APK must match %1$s.</string>
     <string name="form_apk_version_too_low">New versionCode (%1$d) must be greater than current versionCode (%2$d).</string>
     <string name="form_apk_url_label">HTTPS APK Download URL</string>
-    <string name="form_apk_url_helper">Auto-filled on Firebase Storage upload, or enter any direct HTTPS .apk URL.</string>
+    <string name="form_apk_url_helper">Auto-filled automatically when you select an APK file, or enter any direct HTTPS .apk URL.</string>
     <string name="form_upload_to_storage">Upload Selected Files (%1$d)</string>
     <string name="form_preparing_media">Preparing selected file safely…</string>
     <string name="form_uploading_progress">Uploading %1$d of %2$d: %3$s</string>
+    <string name="form_uploading_bytes">%1$s / %2$s (%3$d%%)</string>
     <string name="form_upload_done">All selected files uploaded successfully.</string>
     <string name="form_pending_apk_ready">APK ready to upload (%1$s)</string>
     <string name="form_pending_icon_ready">Icon ready (%1$s)</string>
@@ -186,8 +187,9 @@
     <string name="form_remove_item">Remove</string>
     <string name="form_storage_not_enabled">Firebase Storage is not activated yet for this project in Firebase Console (Storage → Get Started). Enable Firebase Storage or paste direct HTTPS URLs in the fields below.</string>
     <string name="form_storage_permission_denied">Firebase Storage rules blocked the upload. In Firebase Console → Storage → Rules, allow authenticated writes (allow read; allow write: if request.auth != null;) or paste direct HTTPS URLs below.</string>
+    <string name="form_storage_apk_too_large">This APK exceeds 30 MB, which requires Firebase Storage to be enabled in Firebase Console, or enter a direct HTTPS APK URL below.</string>
     <string name="form_storage_auth_expired">Google sign-in session expired. Sign out and sign in again, then retry uploading.</string>
-    <string name="form_storage_error_hint">Upload could not complete (%1$s). Check your connection and Storage setup, or paste direct HTTPS URLs below.</string>
+    <string name="form_storage_error_hint">Upload could not complete (%1$s). Check your connection and retry, or paste direct HTTPS URLs below.</string>
     <string name="form_app_name">App Name</string>
     <string name="form_dev_name">Developer Name</string>
     <string name="form_pkg_name">Package Name (e.g. com.company.app)</string>

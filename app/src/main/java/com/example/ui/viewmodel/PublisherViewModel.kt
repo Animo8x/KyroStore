@@ -19,6 +19,7 @@ import com.example.system.MediaPrepHelper
 import com.example.system.PreparedMedia
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,10 +35,21 @@ data class UploadQueueState(
     val completedCount: Int = 0,
     val totalCount: Int = 0,
     val currentFileLabel: String = "",
+    val bytesUploaded: Long = 0L,
+    val currentFileTotalBytes: Long = 0L,
+    val currentFileProgress: Float = 0f,
     val errorHttpCode: Int? = null,
     val errorDetail: String? = null,
     val lastUploadSucceeded: Boolean = false
-)
+) {
+    val overallProgress: Float
+        get() = if (totalCount <= 0) {
+            0f
+        } else {
+            ((completedCount + currentFileProgress.coerceIn(0f, 1f)) / totalCount.toFloat())
+                .coerceIn(0f, 1f)
+        }
+}
 
 class PublisherViewModel(
     private val currentUserId: String,
@@ -101,6 +113,19 @@ class PublisherViewModel(
     private val _uploadState = MutableStateFlow(UploadQueueState())
     val uploadState: StateFlow<UploadQueueState> = _uploadState.asStateFlow()
 
+    private val _uploadedIconUrl = MutableStateFlow<String?>(null)
+    val uploadedIconUrl: StateFlow<String?> = _uploadedIconUrl.asStateFlow()
+
+    private val _uploadedApkUrl = MutableStateFlow<String?>(null)
+    val uploadedApkUrl: StateFlow<String?> = _uploadedApkUrl.asStateFlow()
+
+    private val _uploadedScreenshotUrls = MutableStateFlow<List<String>>(emptyList())
+    val uploadedScreenshotUrls: StateFlow<List<String>> = _uploadedScreenshotUrls.asStateFlow()
+
+    private var uploadJob: Job? = null
+    private var latestPackageHint: String = ""
+    private var latestVersionHint: String = "1"
+
     fun clearError() {
         _errorMessage.value = null
     }
@@ -111,6 +136,18 @@ class PublisherViewModel(
             errorDetail = null,
             lastUploadSucceeded = false
         )
+    }
+
+    fun consumeUploadedIconUrl() {
+        _uploadedIconUrl.value = null
+    }
+
+    fun consumeUploadedApkUrl() {
+        _uploadedApkUrl.value = null
+    }
+
+    fun consumeUploadedScreenshotUrls() {
+        _uploadedScreenshotUrls.value = emptyList()
     }
 
     fun clearPendingApk() {
@@ -166,7 +203,11 @@ class PublisherViewModel(
     ) {
         viewModelScope.launch {
             _isPreparingMedia.value = true
-            _uploadState.value = _uploadState.value.copy(errorHttpCode = null, errorDetail = null)
+            _uploadState.value = _uploadState.value.copy(
+                errorHttpCode = null,
+                errorDetail = null,
+                lastUploadSucceeded = false
+            )
             val displayName = MediaPrepHelper.queryDisplayName(context, uri)
             val res = ApkInspector.inspectUri(context, uri, displayName)
             _isPreparingMedia.value = false
@@ -184,7 +225,10 @@ class PublisherViewModel(
                     }
                 }
                 _inspectedApk.value = apk
+                latestPackageHint = apk.packageName
+                latestVersionHint = apk.versionCode.toString()
                 onInspected(apk)
+                ensureUploadWorkerRunning()
             }.onFailure { err ->
                 onInvalid(err.localizedMessage ?: "Invalid APK")
             }
@@ -194,15 +238,25 @@ class PublisherViewModel(
     fun prepareIconUri(
         context: Context,
         uri: Uri,
+        packageNameHint: String = "",
+        versionCodeHint: String = "1",
         onError: (String) -> Unit
     ) {
         viewModelScope.launch {
             _isPreparingMedia.value = true
-            _uploadState.value = _uploadState.value.copy(errorHttpCode = null, errorDetail = null)
+            _uploadState.value = _uploadState.value.copy(
+                errorHttpCode = null,
+                errorDetail = null,
+                lastUploadSucceeded = false
+            )
             val res = MediaPrepHelper.prepareIcon(context, uri)
             _isPreparingMedia.value = false
             res.onSuccess { prepared ->
+                _pendingIcon.value?.let { old -> runCatching { old.file.delete() } }
                 _pendingIcon.value = prepared
+                if (packageNameHint.isNotBlank()) latestPackageHint = packageNameHint
+                if (versionCodeHint.isNotBlank()) latestVersionHint = versionCodeHint
+                ensureUploadWorkerRunning()
             }.onFailure { err ->
                 onError(err.localizedMessage ?: "Unable to read icon image")
             }
@@ -212,12 +266,18 @@ class PublisherViewModel(
     fun prepareScreenshotUris(
         context: Context,
         uris: List<Uri>,
+        packageNameHint: String = "",
+        versionCodeHint: String = "1",
         onError: (String) -> Unit
     ) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _isPreparingMedia.value = true
-            _uploadState.value = _uploadState.value.copy(errorHttpCode = null, errorDetail = null)
+            _uploadState.value = _uploadState.value.copy(
+                errorHttpCode = null,
+                errorDetail = null,
+                lastUploadSucceeded = false
+            )
             val remainingSlots = (8 - _pendingScreenshots.value.size).coerceAtLeast(0)
             val targets = if (remainingSlots == 0) uris.take(8) else uris.take(remainingSlots)
             val res = MediaPrepHelper.prepareScreenshots(context, targets, maxCount = 8)
@@ -229,6 +289,9 @@ class PublisherViewModel(
                 } else {
                     _pendingScreenshots.value = (_pendingScreenshots.value + preparedList).take(8)
                 }
+                if (packageNameHint.isNotBlank()) latestPackageHint = packageNameHint
+                if (versionCodeHint.isNotBlank()) latestVersionHint = versionCodeHint
+                ensureUploadWorkerRunning()
             }.onFailure { err ->
                 onError(err.localizedMessage ?: "Unable to read screenshot images")
             }
@@ -236,117 +299,170 @@ class PublisherViewModel(
     }
 
     /**
-     * Uploads all pending media (Icon -> Screenshots -> APK) sequentially inside one coroutine
-     * using streaming File RequestBodies so memory remains minimal and state never races.
+     * Triggers or retries uploading all queued pending files sequentially.
+     * Selection already auto-starts this worker; users can also tap Retry/Upload manually.
      */
     fun uploadPendingMediaSequentially(
         packageName: String,
-        versionCodeText: String,
-        onIconUploaded: (String) -> Unit,
-        onScreenshotUploaded: (String) -> Unit,
-        onApkUploaded: (String) -> Unit
+        versionCodeText: String
     ) {
-        if (_uploadState.value.isUploading || _isPreparingMedia.value) return
+        if (packageName.isNotBlank()) latestPackageHint = packageName
+        if (versionCodeText.isNotBlank()) latestVersionHint = versionCodeText
+        ensureUploadWorkerRunning()
+    }
 
-        val icon = _pendingIcon.value
-        val screenshots = _pendingScreenshots.value.toList()
-        val apkFile = _inspectedApk.value?.cachedFilePath
+    private fun countPendingItems(): Int {
+        val hasIcon = _pendingIcon.value != null
+        val screenCount = _pendingScreenshots.value.size
+        val hasApk = _inspectedApk.value?.cachedFilePath
             ?.takeIf { it.isNotBlank() }
             ?.let(::File)
-            ?.takeIf { it.exists() && it.length() > 0L }
+            ?.let { it.exists() && it.length() > 0L } == true
+        return (if (hasIcon) 1 else 0) + screenCount + (if (hasApk) 1 else 0)
+    }
 
-        val total = (if (icon != null) 1 else 0) + screenshots.size + (if (apkFile != null) 1 else 0)
-        if (total == 0) return
+    private fun ensureUploadWorkerRunning() {
+        if (uploadJob?.isActive == true) return
+        if (countPendingItems() == 0) return
 
-        viewModelScope.launch {
-            _uploadState.value = UploadQueueState(
-                isUploading = true,
-                completedCount = 0,
-                totalCount = total,
-                currentFileLabel = icon?.displayName
-                    ?: screenshots.firstOrNull()?.displayName
-                    ?: _inspectedApk.value?.fileName
-                    ?: "APK"
-            )
-
+        uploadJob = viewModelScope.launch {
             val stamp = System.currentTimeMillis()
-            val safePkg = packageName.trim().ifBlank { "app_$stamp" }
-            val safeVer = versionCodeText.trim().ifBlank { "1" }
             var completed = 0
+            var screenshotIdx = 0
 
-            // 1. Icon
-            if (icon != null) {
-                _uploadState.value = _uploadState.value.copy(
-                    completedCount = completed,
-                    currentFileLabel = icon.displayName
-                )
-                val res = publisherRepository.uploadFileToFirebaseStorage(
-                    file = icon.file,
-                    objectPath = "publishers/$currentUserId/$safePkg/icon_$stamp.png",
-                    mimeType = icon.mimeType
-                )
-                val url = res.getOrElse { err ->
-                    publishUploadFailure(err, completed, total)
-                    return@launch
-                }
-                onIconUploaded(url)
-                clearPendingIcon()
-                completed++
-            }
+            while (true) {
+                val safePkg = latestPackageHint.trim().ifBlank { "app_$stamp" }
+                val safeVer = latestVersionHint.trim().ifBlank { "1" }
+                val totalNow = completed + countPendingItems()
 
-            // 2. Screenshots
-            for ((idx, screen) in screenshots.withIndex()) {
-                _uploadState.value = _uploadState.value.copy(
-                    completedCount = completed,
-                    currentFileLabel = screen.displayName
-                )
-                val res = publisherRepository.uploadFileToFirebaseStorage(
-                    file = screen.file,
-                    objectPath = "publishers/$currentUserId/$safePkg/screen_${idx}_$stamp.jpg",
-                    mimeType = screen.mimeType
-                )
-                val url = res.getOrElse { err ->
-                    publishUploadFailure(err, completed, total)
-                    return@launch
+                val icon = _pendingIcon.value
+                if (icon != null) {
+                    _uploadState.value = UploadQueueState(
+                        isUploading = true,
+                        completedCount = completed,
+                        totalCount = totalNow,
+                        currentFileLabel = icon.displayName,
+                        bytesUploaded = 0L,
+                        currentFileTotalBytes = icon.sizeBytes,
+                        currentFileProgress = 0f
+                    )
+                    val res = publisherRepository.uploadFileToFirebaseStorage(
+                        file = icon.file,
+                        objectPath = "publishers/$currentUserId/$safePkg/icon_${stamp}_$completed.png",
+                        mimeType = icon.mimeType,
+                        onProgress = { sent, total ->
+                            updateActiveFileProgress(sent, total)
+                        }
+                    )
+                    val url = res.getOrElse { err ->
+                        publishUploadFailure(err, completed, totalNow)
+                        return@launch
+                    }
+                    _uploadedIconUrl.value = url
+                    clearPendingIcon()
+                    completed++
+                    continue
                 }
-                onScreenshotUploaded(url)
-                val remaining = _pendingScreenshots.value.toMutableList()
-                remaining.removeAll { it.file.absolutePath == screen.file.absolutePath }
-                runCatching { screen.file.delete() }
-                _pendingScreenshots.value = remaining
-                completed++
-            }
 
-            // 3. APK
-            if (apkFile != null) {
-                val apkLabel = _inspectedApk.value?.fileName ?: apkFile.name
-                _uploadState.value = _uploadState.value.copy(
-                    completedCount = completed,
-                    currentFileLabel = apkLabel
-                )
-                val res = publisherRepository.uploadFileToFirebaseStorage(
-                    file = apkFile,
-                    objectPath = "publishers/$currentUserId/$safePkg/${safeVer}_$stamp.apk",
-                    mimeType = "application/vnd.android.package-archive"
-                )
-                val url = res.getOrElse { err ->
-                    publishUploadFailure(err, completed, total)
-                    return@launch
+                val screen = _pendingScreenshots.value.firstOrNull()
+                if (screen != null) {
+                    _uploadState.value = UploadQueueState(
+                        isUploading = true,
+                        completedCount = completed,
+                        totalCount = totalNow,
+                        currentFileLabel = screen.displayName,
+                        bytesUploaded = 0L,
+                        currentFileTotalBytes = screen.sizeBytes,
+                        currentFileProgress = 0f
+                    )
+                    val currentIdx = screenshotIdx++
+                    val res = publisherRepository.uploadFileToFirebaseStorage(
+                        file = screen.file,
+                        objectPath = "publishers/$currentUserId/$safePkg/screen_${currentIdx}_$stamp.jpg",
+                        mimeType = screen.mimeType,
+                        onProgress = { sent, total ->
+                            updateActiveFileProgress(sent, total)
+                        }
+                    )
+                    val url = res.getOrElse { err ->
+                        publishUploadFailure(err, completed, totalNow)
+                        return@launch
+                    }
+                    val updatedUrls = _uploadedScreenshotUrls.value.toMutableList()
+                    if (!updatedUrls.contains(url)) updatedUrls.add(url)
+                    _uploadedScreenshotUrls.value = updatedUrls
+
+                    val remaining = _pendingScreenshots.value.toMutableList()
+                    remaining.removeAll { it.file.absolutePath == screen.file.absolutePath }
+                    runCatching { screen.file.delete() }
+                    _pendingScreenshots.value = remaining
+                    completed++
+                    continue
                 }
-                onApkUploaded(url)
-                runCatching { apkFile.delete() }
-                _inspectedApk.value = _inspectedApk.value?.copy(cachedFilePath = "")
-                completed++
+
+                val inspected = _inspectedApk.value
+                val apkFile = inspected?.cachedFilePath
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let(::File)
+                    ?.takeIf { it.exists() && it.length() > 0L }
+
+                if (apkFile != null && inspected != null) {
+                    val apkLabel = inspected.fileName.ifBlank { apkFile.name }
+                    _uploadState.value = UploadQueueState(
+                        isUploading = true,
+                        completedCount = completed,
+                        totalCount = totalNow,
+                        currentFileLabel = apkLabel,
+                        bytesUploaded = 0L,
+                        currentFileTotalBytes = apkFile.length(),
+                        currentFileProgress = 0f
+                    )
+                    val res = publisherRepository.uploadFileToFirebaseStorage(
+                        file = apkFile,
+                        objectPath = "publishers/$currentUserId/$safePkg/${safeVer}_$stamp.apk",
+                        mimeType = "application/vnd.android.package-archive",
+                        sha256 = inspected.sha256,
+                        onProgress = { sent, total ->
+                            updateActiveFileProgress(sent, total)
+                        }
+                    )
+                    val url = res.getOrElse { err ->
+                        publishUploadFailure(err, completed, totalNow)
+                        return@launch
+                    }
+                    _uploadedApkUrl.value = url
+                    runCatching { apkFile.delete() }
+                    _inspectedApk.value = _inspectedApk.value?.copy(cachedFilePath = "")
+                    completed++
+                    continue
+                }
+
+                break
             }
 
             _uploadState.value = UploadQueueState(
                 isUploading = false,
                 completedCount = completed,
-                totalCount = total,
+                totalCount = completed,
                 currentFileLabel = "",
-                lastUploadSucceeded = true
+                bytesUploaded = 0L,
+                currentFileTotalBytes = 0L,
+                currentFileProgress = 1f,
+                lastUploadSucceeded = completed > 0
             )
         }
+    }
+
+    private fun updateActiveFileProgress(sent: Long, total: Long) {
+        val current = _uploadState.value
+        if (!current.isUploading) return
+        val safeTotal = total.coerceAtLeast(current.currentFileTotalBytes).coerceAtLeast(1L)
+        val fraction = (sent.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+        _uploadState.value = current.copy(
+            bytesUploaded = sent.coerceAtMost(safeTotal),
+            currentFileTotalBytes = safeTotal,
+            currentFileProgress = fraction
+        )
     }
 
     private fun publishUploadFailure(err: Throwable, completed: Int, total: Int) {
@@ -356,6 +472,9 @@ class PublisherViewModel(
             completedCount = completed,
             totalCount = total,
             currentFileLabel = "",
+            bytesUploaded = 0L,
+            currentFileTotalBytes = 0L,
+            currentFileProgress = 0f,
             errorHttpCode = storageEx?.httpCode,
             errorDetail = storageEx?.message ?: err.localizedMessage ?: "Upload failed",
             lastUploadSucceeded = false

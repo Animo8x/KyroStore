@@ -262,6 +262,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AppMedia": {
+      "title": "AppMedia",
+      "description": "Cloud-stored app icon or screenshot binary payload when external object storage is unavailable.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Uploader Firebase Auth UID."
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/png", "image/jpeg", "image/webp"],
+          "description": "Image MIME type."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Decoded byte size."
+        },
+        "dataBase64": {
+          "type": "string",
+          "description": "Base64-encoded image bytes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["ownerId", "mimeType", "sizeBytes", "dataBase64", "createdAt"]
+    },
+    "ApkManifest": {
+      "title": "ApkManifest",
+      "description": "Chunked APK manifest stored in Firestore when external bucket storage is unavailable.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "fileName": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "chunkSizeBytes": { "type": "integer" },
+        "sha256": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "fileName", "sizeBytes", "chunkCount", "chunkSizeBytes", "createdAt"]
+    },
+    "ApkChunk": {
+      "title": "ApkChunk",
+      "description": "Ordered binary chunk of an uploaded APK.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "index": { "type": "integer" },
+        "dataBase64": { "type": "string" }
+      },
+      "required": ["ownerId", "index", "dataBase64"]
     }
   },
   "firestore": {
@@ -288,6 +344,24 @@
         "$ref": "#/entities/AppReview"
       },
       "description": "Per-user reviews subcollection (one review per user per app)."
+    },
+    "/app_media/{mediaId}": {
+      "schema": {
+        "$ref": "#/entities/AppMedia"
+      },
+      "description": "Uploaded app icons and screenshots."
+    },
+    "/apk_manifests/{manifestId}": {
+      "schema": {
+        "$ref": "#/entities/ApkManifest"
+      },
+      "description": "Uploaded APK manifests."
+    },
+    "/apk_manifests/{manifestId}/chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/ApkChunk"
+      },
+      "description": "Ordered APK binary chunks."
     }
   }
 }

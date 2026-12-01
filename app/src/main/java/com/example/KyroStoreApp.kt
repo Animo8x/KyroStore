@@ -8,7 +8,10 @@ import com.example.data.repository.PublisherRepository
 import com.example.data.repository.StoreRepository
 import com.example.download.ApkDownloadService
 import com.example.download.DownloadController
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.example.system.ConnectivityObserver
+import com.example.system.FirestoreMediaFetcher
 import com.google.firebase.firestore.FirebaseFirestore
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -54,11 +57,20 @@ class KyroContainer(context: Context) {
     }
 }
 
-class KyroStoreApp : Application() {
+class KyroStoreApp : Application(), ImageLoaderFactory {
     val container: KyroContainer by lazy { KyroContainer(this) }
 
     override fun onCreate() {
         super.onCreate()
         ApkDownloadService.ensureChannel(this)
     }
+
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .okHttpClient(container.downloadHttpClient)
+            .components {
+                add(FirestoreMediaFetcher.Factory(container.firestore))
+            }
+            .crossfade(true)
+            .build()
 }

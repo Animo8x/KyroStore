@@ -261,5 +261,64 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(appId) && isValidId(userId) && request.auth.uid == userId;
       }
     }
+
+    // --- CLOUD MEDIA (Icons & Screenshots) ---
+    match /app_media/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(mediaId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerId', 'mimeType', 'sizeBytes', 'dataBase64', 'createdAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'mimeType', 'sizeBytes', 'dataBase64', 'createdAt']) &&
+                       incoming().mimeType in ['image/png', 'image/jpeg', 'image/webp'] &&
+                       incoming().sizeBytes is int && incoming().sizeBytes >= 1 && incoming().sizeBytes <= 750000 &&
+                       incoming().dataBase64 is string && incoming().dataBase64.size() >= 1 && incoming().dataBase64.size() <= 1020000 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(mediaId) && existing().ownerId == request.auth.uid;
+    }
+
+    // --- CLOUD CHUNKED APKS ---
+    match /apk_manifests/{manifestId} {
+      allow get: if isValidId(manifestId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(manifestId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerId', 'fileName', 'sizeBytes', 'chunkCount', 'chunkSizeBytes', 'createdAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'fileName', 'sizeBytes', 'chunkCount', 'chunkSizeBytes', 'sha256', 'createdAt']) &&
+                       incoming().fileName is string && incoming().fileName.size() >= 1 && incoming().fileName.size() <= 200 &&
+                       incoming().sizeBytes is int && incoming().sizeBytes >= 100 && incoming().sizeBytes <= 31457280 &&
+                       incoming().chunkCount is int && incoming().chunkCount >= 1 && incoming().chunkCount <= 70 &&
+                       incoming().chunkSizeBytes is int && incoming().chunkSizeBytes >= 1024 && incoming().chunkSizeBytes <= 524288 &&
+                       (!('sha256' in incoming()) || (incoming().sha256 is string && incoming().sha256.size() <= 64)) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(manifestId) && existing().ownerId == request.auth.uid;
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(manifestId) && isValidId(chunkId);
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidId(manifestId) &&
+                         isValidId(chunkId) &&
+                         incoming().ownerId == request.auth.uid &&
+                         incoming().keys().hasAll(['ownerId', 'index', 'dataBase64']) &&
+                         incoming().keys().hasOnly(['ownerId', 'index', 'dataBase64']) &&
+                         incoming().index is int && incoming().index >= 0 && incoming().index <= 69 &&
+                         incoming().dataBase64 is string && incoming().dataBase64.size() >= 1 && incoming().dataBase64.size() <= 750000 &&
+                         exists(/databases/$(database)/documents/apk_manifests/$(manifestId)) &&
+                         get(/databases/$(database)/documents/apk_manifests/$(manifestId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(manifestId) && isValidId(chunkId) && existing().ownerId == request.auth.uid;
+      }
+    }
   }
 }

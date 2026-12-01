@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.example.KyroStoreApp
@@ -19,6 +20,7 @@ import com.example.R
 import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
+import com.example.system.KyroCloudUrls
 import com.example.util.FormatUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -27,11 +29,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -195,133 +199,147 @@ class ApkDownloadService : Service() {
             }
 
             try {
-                val existingBytes = if (partFile.exists()) partFile.length() else 0L
-                val existingDb = downloadDao.getById(appId)
-                val savedETag = existingDb?.eTag.orEmpty()
-
-                val reqBuilder = Request.Builder().url(apkUrl)
-                if (existingBytes > 0L) {
-                    reqBuilder.addHeader("Range", "bytes=$existingBytes-")
-                    if (savedETag.isNotBlank()) {
-                        reqBuilder.addHeader("If-Range", savedETag)
-                    }
-                }
-
-                httpClient.newCall(reqBuilder.build()).execute().use { response ->
-                    // Handle 416 Range Not Satisfiable (already complete or server changed)
-                    if (response.code == 416 && existingBytes > 0L) {
-                        partFile.delete()
-                        throw RetryFreshException()
-                    }
-                    if (!response.isSuccessful) {
-                        throw IOException("HTTP ${response.code} ${response.message}")
-                    }
-
-                    val body = response.body ?: throw IOException("Empty HTTP response body")
-                    val isPartial = response.code == 206
-                    val acceptRanges = response.header("Accept-Ranges").orEmpty()
-                    val supportsRange = isPartial || acceptRanges.equals("bytes", ignoreCase = true)
-                    val eTag = response.header("ETag").orEmpty().ifBlank { savedETag }
-
-                    val contentLength = body.contentLength().coerceAtLeast(0L)
-                    val startOffset = if (isPartial) existingBytes else 0L
-                    val resolvedTotal = when {
-                        isPartial -> {
-                            parseTotalFromContentRange(response.header("Content-Range"))
-                                ?: (startOffset + contentLength).takeIf { contentLength > 0L }
-                                ?: expectedTotalBytes
-                        }
-                        contentLength > 0L -> contentLength
-                        else -> expectedTotalBytes
-                    }
-
-                    if (!isPartial && partFile.exists()) {
-                        partFile.delete()
-                    }
-
-                    currentTask = currentTask.copy(
-                        bytesDownloaded = startOffset,
-                        totalBytes = resolvedTotal,
-                        status = DownloadStatus.DOWNLOADING.name,
-                        supportsRange = supportsRange,
-                        eTag = eTag,
-                        errorMessage = "",
-                        updatedAtMillis = System.currentTimeMillis()
+                val manifestId = KyroCloudUrls.extractApkManifestId(apkUrl)
+                if (manifestId != null) {
+                    downloadFromFirestoreChunks(
+                        manifestId = manifestId,
+                        appId = appId,
+                        appName = appName,
+                        partFile = partFile,
+                        finalFile = finalFile,
+                        initialTask = currentTask
                     )
-                    downloadDao.upsert(currentTask)
+                } else {
+                    val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                    val existingDb = downloadDao.getById(appId)
+                    val savedETag = existingDb?.eTag.orEmpty()
 
-                    var downloaded = startOffset
-                    var lastReportTime = System.currentTimeMillis()
-                    var lastReportBytes = downloaded
+                    val reqBuilder = Request.Builder().url(apkUrl)
+                    if (existingBytes > 0L) {
+                        reqBuilder.addHeader("Range", "bytes=$existingBytes-")
+                        if (savedETag.isNotBlank()) {
+                            reqBuilder.addHeader("If-Range", savedETag)
+                        }
+                    }
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile, isPartial).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            while (true) {
-                                if (cancelFlags[appId] == true) {
-                                    throw CancellationException("Cancelled by user")
-                                }
-                                if (pauseFlags[appId] == true) {
-                                    throw PausedByUserException()
-                                }
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                downloaded += read
+                    httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                        // Handle 416 Range Not Satisfiable (already complete or server changed)
+                        if (response.code == 416 && existingBytes > 0L) {
+                            partFile.delete()
+                            throw RetryFreshException()
+                        }
+                        if (!response.isSuccessful) {
+                            throw IOException("HTTP ${response.code} ${response.message}")
+                        }
 
-                                val now = System.currentTimeMillis()
-                                val elapsedMs = now - lastReportTime
-                                if (elapsedMs >= 450L) {
-                                    val deltaBytes = (downloaded - lastReportBytes).coerceAtLeast(0L)
-                                    val speedBps = if (elapsedMs > 0L) (deltaBytes * 1000L) / elapsedMs else 0L
-                                    val remaining = (resolvedTotal - downloaded).coerceAtLeast(0L)
-                                    val etaSec = if (speedBps > 0L && resolvedTotal > 0L) remaining / speedBps else -1L
+                        val body = response.body ?: throw IOException("Empty HTTP response body")
+                        val isPartial = response.code == 206
+                        val acceptRanges = response.header("Accept-Ranges").orEmpty()
+                        val supportsRange = isPartial || acceptRanges.equals("bytes", ignoreCase = true)
+                        val eTag = response.header("ETag").orEmpty().ifBlank { savedETag }
 
-                                    currentTask = currentTask.copy(
-                                        bytesDownloaded = downloaded,
-                                        totalBytes = resolvedTotal.coerceAtLeast(downloaded),
-                                        speedBytesPerSec = speedBps,
-                                        etaSeconds = etaSec,
-                                        status = DownloadStatus.DOWNLOADING.name,
-                                        updatedAtMillis = now
-                                    )
-                                    downloadDao.upsert(currentTask)
-                                    notificationManager.notify(
-                                        notifIdFor(appId),
-                                        buildProgressNotification(
-                                            appId = appId,
-                                            appName = appName,
-                                            percent = currentTask.progressPercent,
-                                            downloaded = downloaded,
-                                            total = currentTask.totalBytes
-                                        )
-                                    )
-                                    lastReportTime = now
-                                    lastReportBytes = downloaded
-                                }
+                        val contentLength = body.contentLength().coerceAtLeast(0L)
+                        val startOffset = if (isPartial) existingBytes else 0L
+                        val resolvedTotal = when {
+                            isPartial -> {
+                                parseTotalFromContentRange(response.header("Content-Range"))
+                                    ?: (startOffset + contentLength).takeIf { contentLength > 0L }
+                                    ?: expectedTotalBytes
                             }
-                            output.flush()
+                            contentLength > 0L -> contentLength
+                            else -> expectedTotalBytes
                         }
-                    }
 
-                    if (finalFile.exists()) finalFile.delete()
-                    if (!partFile.renameTo(finalFile)) {
-                        partFile.copyTo(finalFile, overwrite = true)
-                        partFile.delete()
-                    }
+                        if (!isPartial && partFile.exists()) {
+                            partFile.delete()
+                        }
 
-                    val completedTask = currentTask.copy(
-                        bytesDownloaded = finalFile.length(),
-                        totalBytes = finalFile.length(),
-                        speedBytesPerSec = 0L,
-                        etaSeconds = 0L,
-                        status = DownloadStatus.COMPLETED.name,
-                        errorMessage = "",
-                        updatedAtMillis = System.currentTimeMillis()
-                    )
-                    downloadDao.upsert(completedTask)
-                    showCompletedNotification(completedTask)
-                    appContainer.storeRepository.incrementDownloadCountIfSignedIn(appId)
+                        currentTask = currentTask.copy(
+                            bytesDownloaded = startOffset,
+                            totalBytes = resolvedTotal,
+                            status = DownloadStatus.DOWNLOADING.name,
+                            supportsRange = supportsRange,
+                            eTag = eTag,
+                            errorMessage = "",
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        downloadDao.upsert(currentTask)
+
+                        var downloaded = startOffset
+                        var lastReportTime = System.currentTimeMillis()
+                        var lastReportBytes = startOffset
+                        var reportedFirstChunk = false
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile, isPartial).use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                while (true) {
+                                    if (cancelFlags[appId] == true) {
+                                        throw CancellationException("Cancelled by user")
+                                    }
+                                    if (pauseFlags[appId] == true) {
+                                        throw PausedByUserException()
+                                    }
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+
+                                    val now = System.currentTimeMillis()
+                                    val elapsedMs = now - lastReportTime
+                                    if (!reportedFirstChunk || elapsedMs >= 350L) {
+                                        reportedFirstChunk = true
+                                        val deltaBytes = (downloaded - lastReportBytes).coerceAtLeast(0L)
+                                        val speedBps = if (elapsedMs > 0L) (deltaBytes * 1000L) / elapsedMs else 0L
+                                        val remaining = (resolvedTotal - downloaded).coerceAtLeast(0L)
+                                        val etaSec = if (speedBps > 0L && resolvedTotal > 0L) remaining / speedBps else -1L
+
+                                        currentTask = currentTask.copy(
+                                            bytesDownloaded = downloaded,
+                                            totalBytes = resolvedTotal.coerceAtLeast(downloaded),
+                                            speedBytesPerSec = speedBps,
+                                            etaSeconds = etaSec,
+                                            status = DownloadStatus.DOWNLOADING.name,
+                                            updatedAtMillis = now
+                                        )
+                                        downloadDao.upsert(currentTask)
+                                        notificationManager.notify(
+                                            notifIdFor(appId),
+                                            buildProgressNotification(
+                                                appId = appId,
+                                                appName = appName,
+                                                percent = currentTask.progressPercent,
+                                                downloaded = downloaded,
+                                                total = currentTask.totalBytes
+                                            )
+                                        )
+                                        lastReportTime = now
+                                        lastReportBytes = downloaded
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+
+                        if (finalFile.exists()) finalFile.delete()
+                        if (!partFile.renameTo(finalFile)) {
+                            partFile.copyTo(finalFile, overwrite = true)
+                            partFile.delete()
+                        }
+
+                        val completedTask = currentTask.copy(
+                            bytesDownloaded = finalFile.length(),
+                            totalBytes = finalFile.length(),
+                            speedBytesPerSec = 0L,
+                            etaSeconds = 0L,
+                            status = DownloadStatus.COMPLETED.name,
+                            errorMessage = "",
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        downloadDao.upsert(completedTask)
+                        showCompletedNotification(completedTask)
+                        appContainer.storeRepository.incrementDownloadCountIfSignedIn(appId)
+                    }
                 }
             } catch (_: PausedByUserException) {
                 val latestBytes = if (partFile.exists()) partFile.length() else currentTask.bytesDownloaded
@@ -393,6 +411,110 @@ class ApkDownloadService : Service() {
             }
         }
         activeJobs[appId] = job
+    }
+
+    private suspend fun downloadFromFirestoreChunks(
+        manifestId: String,
+        appId: String,
+        appName: String,
+        partFile: File,
+        finalFile: File,
+        initialTask: DownloadTaskEntity
+    ) {
+        val manifestRef = appContainer.firestore.collection("apk_manifests").document(manifestId)
+        val manifestSnap = manifestRef.get().await()
+        if (!manifestSnap.exists()) {
+            throw IOException("Cloud APK manifest not found")
+        }
+        val totalBytes = manifestSnap.getLong("sizeBytes") ?: initialTask.totalBytes
+        val chunkCount = (manifestSnap.getLong("chunkCount") ?: 0L).toInt()
+        val chunkSizeBytes = (manifestSnap.getLong("chunkSizeBytes") ?: 0L)
+        if (chunkCount <= 0 || chunkSizeBytes <= 0L) {
+            throw IOException("Invalid APK manifest metadata")
+        }
+
+        val existingBytes = if (partFile.exists()) partFile.length() else 0L
+        val startChunk = (existingBytes / chunkSizeBytes).toInt().coerceIn(0, chunkCount)
+        val alignedOffset = startChunk.toLong() * chunkSizeBytes
+
+        var currentTask = initialTask.copy(
+            bytesDownloaded = alignedOffset,
+            totalBytes = totalBytes,
+            status = DownloadStatus.DOWNLOADING.name,
+            supportsRange = true,
+            errorMessage = "",
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        downloadDao.upsert(currentTask)
+
+        var downloaded = alignedOffset
+        var lastReportTime = System.currentTimeMillis()
+        var lastReportBytes = alignedOffset
+
+        RandomAccessFile(partFile, "rw").use { raf ->
+            raf.setLength(alignedOffset)
+            raf.seek(alignedOffset)
+
+            for (index in startChunk until chunkCount) {
+                if (cancelFlags[appId] == true) throw CancellationException("Cancelled by user")
+                if (pauseFlags[appId] == true) throw PausedByUserException()
+
+                val chunkSnap = manifestRef.collection("chunks").document(index.toString()).get().await()
+                val base64 = chunkSnap.getString("dataBase64")
+                    ?: throw IOException("Missing APK chunk #$index")
+                val chunkBytes = Base64.decode(base64, Base64.DEFAULT)
+                raf.write(chunkBytes)
+                downloaded += chunkBytes.size
+
+                val now = System.currentTimeMillis()
+                val elapsedMs = (now - lastReportTime).coerceAtLeast(1L)
+                val deltaBytes = (downloaded - lastReportBytes).coerceAtLeast(0L)
+                val speedBps = (deltaBytes * 1000L) / elapsedMs
+                val remaining = (totalBytes - downloaded).coerceAtLeast(0L)
+                val etaSec = if (speedBps > 0L && totalBytes > 0L) remaining / speedBps else -1L
+
+                currentTask = currentTask.copy(
+                    bytesDownloaded = downloaded,
+                    totalBytes = totalBytes.coerceAtLeast(downloaded),
+                    speedBytesPerSec = speedBps,
+                    etaSeconds = etaSec,
+                    status = DownloadStatus.DOWNLOADING.name,
+                    updatedAtMillis = now
+                )
+                downloadDao.upsert(currentTask)
+                notificationManager.notify(
+                    notifIdFor(appId),
+                    buildProgressNotification(
+                        appId = appId,
+                        appName = appName,
+                        percent = currentTask.progressPercent,
+                        downloaded = downloaded,
+                        total = currentTask.totalBytes
+                    )
+                )
+                lastReportTime = now
+                lastReportBytes = downloaded
+            }
+        }
+
+        if (finalFile.exists()) finalFile.delete()
+        if (!partFile.renameTo(finalFile)) {
+            partFile.copyTo(finalFile, overwrite = true)
+            partFile.delete()
+        }
+
+        val completedTask = currentTask.copy(
+            bytesDownloaded = finalFile.length(),
+            totalBytes = finalFile.length(),
+            speedBytesPerSec = 0L,
+            etaSeconds = 0L,
+            status = DownloadStatus.COMPLETED.name,
+            errorMessage = "",
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        downloadDao.upsert(completedTask)
+        showCompletedNotification(completedTask)
+        appContainer.storeRepository.incrementDownloadCountIfSignedIn(appId)
     }
 
     private fun startForegroundCompat(notifId: Int, notification: Notification) {

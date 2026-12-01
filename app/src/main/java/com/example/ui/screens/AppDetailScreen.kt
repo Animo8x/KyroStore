@@ -566,13 +566,22 @@ private fun DownloadActionSection(
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                LinearProgressIndicator(
-                    progress = { task.progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                )
+                if (status == DownloadStatus.QUEUED || (status == DownloadStatus.DOWNLOADING && task.totalBytes <= 0L)) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { task.progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

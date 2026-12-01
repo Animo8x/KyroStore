@@ -175,10 +175,11 @@
     <string name="form_apk_pkg_mismatch">اسم الحزمة غير متطابق! يجب أن يطابق ملف التحديث %1$s.</string>
     <string name="form_apk_version_too_low">رقم Version Code الجديد (%1$d) يجب أن يكون أكبر من الحالي (%2$d).</string>
     <string name="form_apk_url_label">رابط تنزيل APK عبر HTTPS</string>
-    <string name="form_apk_url_helper">يُملأ تلقائيًا عند الرفع إلى Firebase Storage أو أدخل رابط HTTPS مباشر لملف .apk.</string>
+    <string name="form_apk_url_helper">يُملأ تلقائيًا فور اختيار ملف APK، أو يمكنك إدخال رابط HTTPS مباشر لملف .apk.</string>
     <string name="form_upload_to_storage">رفع الملفات المختارة (%1$d)</string>
     <string name="form_preparing_media">جارٍ تجهيز الملف بأمان…</string>
     <string name="form_uploading_progress">جارٍ الرفع %1$d من %2$d: %3$s</string>
+    <string name="form_uploading_bytes">%1$s / %2$s (%3$d%%)</string>
     <string name="form_upload_done">تم رفع جميع الملفات المختارة بنجاح.</string>
     <string name="form_pending_apk_ready">ملف APK جاهز للرفع (%1$s)</string>
     <string name="form_pending_icon_ready">الأيقونة جاهزة (%1$s)</string>
@@ -186,8 +187,9 @@
     <string name="form_remove_item">إزالة</string>
     <string name="form_storage_not_enabled">خدمة Firebase Storage غير مفعّلة بعد لهذا المشروع في لوحة تحكم Firebase (Storage ← البدء). فعّل Storage من لوحة Firebase أو أدخل روابط HTTPS مباشرة في الحقول أدناه.</string>
     <string name="form_storage_permission_denied">قواعد أمان Firebase Storage تمنع الرفع حاليًا. من لوحة Firebase ← Storage ← Rules اسمح للمستخدمين المسجلين بالرفع، أو أدخل روابط HTTPS مباشرة أدناه.</string>
+    <string name="form_storage_apk_too_large">حجم ملف APK يتجاوز 30 ميجابايت، وهذا يتطلب تفعيل Firebase Storage في لوحة Firebase، أو يمكنك إدخال رابط HTTPS مباشر أدناه.</string>
     <string name="form_storage_auth_expired">انتهت صلاحية جلسة Google. سجّل الخروج ثم سجّل الدخول مجددًا وحاول الرفع مرة أخرى.</string>
-    <string name="form_storage_error_hint">تعذر إتمام الرفع (%1$s). تأكد من الاتصال بالإنترنت وإعدادات Storage أو أدخل روابط HTTPS مباشرة أدناه.</string>
+    <string name="form_storage_error_hint">تعذر إتمام الرفع (%1$s). تأكد من الاتصال بالإنترنت وأعد المحاولة أو أدخل روابط HTTPS مباشرة أدناه.</string>
     <string name="form_app_name">اسم التطبيق</string>
     <string name="form_dev_name">اسم المطور</string>
     <string name="form_pkg_name">اسم الحزمة (Package Name)</string>

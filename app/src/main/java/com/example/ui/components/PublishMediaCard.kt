@@ -79,7 +79,8 @@ fun PublishMediaCard(
     val pendingCount = (if (hasPendingApkFile) 1 else 0) +
         (if (pendingIcon != null) 1 else 0) +
         pendingScreenshots.size
-    val controlsEnabled = !isPreparingMedia && !uploadState.isUploading && !isFormBusy
+    val pickerEnabled = !isPreparingMedia && !isFormBusy
+    val removeEnabled = !isPreparingMedia && !uploadState.isUploading && !isFormBusy
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -95,7 +96,7 @@ fun PublishMediaCard(
         ) {
             OutlinedButton(
                 onClick = onPickApk,
-                enabled = controlsEnabled,
+                enabled = pickerEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
@@ -121,7 +122,7 @@ fun PublishMediaCard(
             ) {
                 OutlinedButton(
                     onClick = onPickIcon,
-                    enabled = controlsEnabled,
+                    enabled = pickerEnabled,
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
@@ -137,7 +138,7 @@ fun PublishMediaCard(
                 }
                 OutlinedButton(
                     onClick = onPickScreenshots,
-                    enabled = controlsEnabled,
+                    enabled = pickerEnabled,
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
@@ -176,7 +177,7 @@ fun PublishMediaCard(
                         FormatUtils.formatBytes(inspectedApk.sizeBytes)
                     ),
                     subtitle = inspectedApk.fileName,
-                    enabled = controlsEnabled,
+                    enabled = removeEnabled,
                     onRemove = onClearPendingApk
                 )
             }
@@ -225,7 +226,7 @@ fun PublishMediaCard(
                     }
                     IconButton(
                         onClick = onClearPendingIcon,
-                        enabled = controlsEnabled,
+                        enabled = removeEnabled,
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Icon(
@@ -265,7 +266,7 @@ fun PublishMediaCard(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                if (controlsEnabled) {
+                                if (removeEnabled) {
                                     Surface(
                                         onClick = { onRemovePendingScreenshot(index) },
                                         shape = CircleShape,
@@ -290,41 +291,68 @@ fun PublishMediaCard(
                 }
             }
 
-            // Active sequential upload progress
+            // Active sequential upload progress with real byte-level indicator
             if (uploadState.isUploading) {
-                val progressFraction = if (uploadState.totalCount > 0) {
-                    (uploadState.completedCount.toFloat() / uploadState.totalCount.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
+                val hasByteProgress = uploadState.currentFileTotalBytes > 0L && uploadState.bytesUploaded > 0L
+                val progressPercent = (uploadState.currentFileProgress * 100f).toInt().coerceIn(0, 100)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LinearProgressIndicator(
-                        progress = { progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.form_uploading_progress,
-                            (uploadState.completedCount + 1).coerceAtMost(uploadState.totalCount.coerceAtLeast(1)),
-                            uploadState.totalCount.coerceAtLeast(1),
-                            uploadState.currentFileLabel
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (hasByteProgress) {
+                        LinearProgressIndicator(
+                            progress = { uploadState.overallProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.form_uploading_progress,
+                                (uploadState.completedCount + 1).coerceAtMost(uploadState.totalCount.coerceAtLeast(1)),
+                                uploadState.totalCount.coerceAtLeast(1),
+                                uploadState.currentFileLabel
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (uploadState.currentFileTotalBytes > 0L) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.form_uploading_bytes,
+                                    FormatUtils.formatBytes(uploadState.bytesUploaded),
+                                    FormatUtils.formatBytes(uploadState.currentFileTotalBytes),
+                                    progressPercent
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
 
-            if (pendingCount > 0) {
+            if (pendingCount > 0 && !uploadState.isUploading) {
                 Button(
                     onClick = onUploadAll,
-                    enabled = controlsEnabled,
+                    enabled = pickerEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
@@ -360,6 +388,7 @@ fun PublishMediaCard(
                 val friendlyStorageMsg = when (uploadState.errorHttpCode) {
                     404 -> stringResource(R.string.form_storage_not_enabled)
                     403 -> stringResource(R.string.form_storage_permission_denied)
+                    413 -> stringResource(R.string.form_storage_apk_too_large)
                     401 -> stringResource(R.string.form_storage_auth_expired)
                     else -> stringResource(R.string.form_storage_error_hint, uploadState.errorDetail)
                 }

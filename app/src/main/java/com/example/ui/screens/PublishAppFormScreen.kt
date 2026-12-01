@@ -132,6 +132,37 @@ fun PublishAppFormScreen(
     }
     var apkUrl by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.apkUrl ?: "") }
 
+    val uploadedIconUrl by viewModel.uploadedIconUrl.collectAsStateWithLifecycle()
+    val uploadedApkUrl by viewModel.uploadedApkUrl.collectAsStateWithLifecycle()
+    val uploadedScreenshotUrls by viewModel.uploadedScreenshotUrls.collectAsStateWithLifecycle()
+
+    LaunchedEffect(uploadedIconUrl) {
+        uploadedIconUrl?.let { url ->
+            iconUrl = url
+            viewModel.consumeUploadedIconUrl()
+        }
+    }
+
+    LaunchedEffect(uploadedApkUrl) {
+        uploadedApkUrl?.let { url ->
+            apkUrl = url
+            viewModel.consumeUploadedApkUrl()
+        }
+    }
+
+    LaunchedEffect(uploadedScreenshotUrls) {
+        if (uploadedScreenshotUrls.isNotEmpty()) {
+            val current = screenshotsText.lines().map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
+            for (url in uploadedScreenshotUrls) {
+                if (!current.contains(url) && current.size < 8) {
+                    current.add(url)
+                }
+            }
+            screenshotsText = current.joinToString("\n")
+            viewModel.consumeUploadedScreenshotUrls()
+        }
+    }
+
     var apkInspectionSummary by rememberSaveable { mutableStateOf<String?>(null) }
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -197,7 +228,12 @@ fun PublishAppFormScreen(
     ) { uri ->
         if (uri != null) {
             localError = null
-            viewModel.prepareIconUri(context, uri) { err ->
+            viewModel.prepareIconUri(
+                context = context,
+                uri = uri,
+                packageNameHint = packageName,
+                versionCodeHint = versionCodeText
+            ) { err ->
                 localError = err
             }
         }
@@ -208,7 +244,12 @@ fun PublishAppFormScreen(
     ) { uris ->
         if (uris.isNotEmpty()) {
             localError = null
-            viewModel.prepareScreenshotUris(context, uris) { err ->
+            viewModel.prepareScreenshotUris(
+                context = context,
+                uris = uris,
+                packageNameHint = packageName,
+                versionCodeHint = versionCodeText
+            ) { err ->
                 localError = err
             }
         }
@@ -292,16 +333,7 @@ fun PublishAppFormScreen(
                             viewModel.clearUploadError()
                             viewModel.uploadPendingMediaSequentially(
                                 packageName = packageName,
-                                versionCodeText = versionCodeText,
-                                onIconUploaded = { url -> iconUrl = url },
-                                onScreenshotUploaded = { url ->
-                                    val current = screenshotsText.lines().filter { it.isNotBlank() }.toMutableList()
-                                    if (!current.contains(url) && current.size < 8) {
-                                        current.add(url)
-                                        screenshotsText = current.joinToString("\n")
-                                    }
-                                },
-                                onApkUploaded = { url -> apkUrl = url }
+                                versionCodeText = versionCodeText
                             )
                         }
                     )

@@ -143,6 +143,8 @@ object MediaPrepHelper {
                 decodedBitmap
             }
 
+            var finalMime = mimeType
+            var finalExt = extension
             FileOutputStream(outFile).use { fos ->
                 if (!targetBitmap.compress(outputFormat, quality, fos)) {
                     throw IllegalStateException("Failed to encode image")
@@ -150,15 +152,34 @@ object MediaPrepHelper {
                 fos.flush()
             }
 
+            // Guarantee image payload fits comfortably inside cloud media limits (<= 650 KB)
+            var finalFile = outFile
+            if (finalFile.length() > 650_000L) {
+                val fallbackFile = File(dir, "${filePrefix}_${System.nanoTime()}.jpg")
+                var jpegQuality = 85
+                while (jpegQuality >= 55) {
+                    FileOutputStream(fallbackFile).use { fos ->
+                        targetBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, fos)
+                        fos.flush()
+                    }
+                    if (fallbackFile.length() <= 650_000L) break
+                    jpegQuality -= 10
+                }
+                outFile.delete()
+                finalFile = fallbackFile
+                finalMime = "image/jpeg"
+                finalExt = "jpg"
+            }
+
             val displayName = queryDisplayName(context, uri)
-                ?: "${filePrefix}.$extension"
+                ?: "${filePrefix}.$finalExt"
 
             Result.success(
                 PreparedMedia(
-                    file = outFile,
+                    file = finalFile,
                     displayName = displayName,
-                    sizeBytes = outFile.length(),
-                    mimeType = mimeType
+                    sizeBytes = finalFile.length(),
+                    mimeType = finalMime
                 )
             )
         } catch (t: Throwable) {

@@ -310,3 +310,70 @@ test("Reviews allow 1 review per user per app and atomic rating rollup", async (
     })
   );
 });
+
+test("Cloud app_media and chunked apk_manifests enforce owner writes and public document reads", async () => {
+  const now = new Date(Date.now() - 5000);
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // Unauthenticated cannot write app_media
+  await assertFails(
+    unauthDb.collection("app_media").doc("m_unauth").set({
+      ownerId: ALICE_UID,
+      mimeType: "image/png",
+      sizeBytes: 120,
+      dataBase64: "AAAA",
+      createdAt: now,
+    })
+  );
+
+  // Alice can upload icon media and anyone can get it by ID (but cannot list collection)
+  await assertSucceeds(
+    aliceDb.collection("app_media").doc("icon_1").set({
+      ownerId: ALICE_UID,
+      mimeType: "image/png",
+      sizeBytes: 120,
+      dataBase64: "iVBORw0KGgo=",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(unauthDb.collection("app_media").doc("icon_1").get());
+  await assertFails(unauthDb.collection("app_media").get());
+
+  // Bob cannot overwrite or delete Alice's media
+  await assertFails(bobDb.collection("app_media").doc("icon_1").delete());
+
+  // Alice can create apk_manifest and chunk 0
+  await assertSucceeds(
+    aliceDb.collection("apk_manifests").doc("apk_1").set({
+      ownerId: ALICE_UID,
+      fileName: "test.apk",
+      sizeBytes: 2048,
+      chunkCount: 1,
+      chunkSizeBytes: 524288,
+      sha256: "abc123",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("apk_manifests").doc("apk_1").collection("chunks").doc("0").set({
+      ownerId: ALICE_UID,
+      index: 0,
+      dataBase64: "UEsDBA==",
+    })
+  );
+
+  // Bob cannot inject chunks into Alice's apk_manifest
+  await assertFails(
+    bobDb.collection("apk_manifests").doc("apk_1").collection("chunks").doc("1").set({
+      ownerId: BOB_UID,
+      index: 1,
+      dataBase64: "UEsDBA==",
+    })
+  );
+
+  // Public users can read manifest and chunk 0 by exact ID
+  await assertSucceeds(unauthDb.collection("apk_manifests").doc("apk_1").get());
+  await assertSucceeds(unauthDb.collection("apk_manifests").doc("apk_1").collection("chunks").doc("0").get());
+});
