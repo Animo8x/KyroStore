@@ -23,10 +23,19 @@ data class PreparedMedia(
 )
 
 object MediaPrepHelper {
-    private const val MAX_ICON_PX = 512
-    private const val MAX_SCREENSHOT_PX = 1280
-    private const val SCREENSHOT_JPEG_QUALITY = 88
+    private const val MAX_ICON_PX = 256
+    private const val ICON_WEBP_QUALITY = 85
+    private const val MAX_SCREENSHOT_PX = 1080
+    private const val SCREENSHOT_WEBP_QUALITY = 80
     private const val MAX_CLOUD_IMAGE_BYTES = 650_000L
+
+    @Suppress("DEPRECATION")
+    private fun webpCompressFormat(): Bitmap.CompressFormat =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
 
     fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(
@@ -50,12 +59,13 @@ object MediaPrepHelper {
                 context = context,
                 uri = uri,
                 maxDimensionPx = MAX_ICON_PX,
-                outputFormat = Bitmap.CompressFormat.PNG,
-                quality = 100,
-                extension = "png",
-                mimeType = "image/png",
+                outputFormat = webpCompressFormat(),
+                quality = ICON_WEBP_QUALITY,
+                extension = "webp",
+                mimeType = "image/webp",
                 filePrefix = "pending_icon",
-                cleanOldIcons = true
+                cleanOldIcons = true,
+                preferArgb8888 = true
             )
         }
 
@@ -71,12 +81,13 @@ object MediaPrepHelper {
                     context = context,
                     uri = uri,
                     maxDimensionPx = MAX_SCREENSHOT_PX,
-                    outputFormat = Bitmap.CompressFormat.JPEG,
-                    quality = SCREENSHOT_JPEG_QUALITY,
-                    extension = "jpg",
-                    mimeType = "image/jpeg",
+                    outputFormat = webpCompressFormat(),
+                    quality = SCREENSHOT_WEBP_QUALITY,
+                    extension = "webp",
+                    mimeType = "image/webp",
                     filePrefix = "pending_screen_$index",
-                    cleanOldIcons = false
+                    cleanOldIcons = false,
+                    preferArgb8888 = false
                 )
                 val item = res.getOrElse { err ->
                     return@withContext Result.failure(err)
@@ -155,7 +166,8 @@ object MediaPrepHelper {
         extension: String,
         mimeType: String,
         filePrefix: String,
-        cleanOldIcons: Boolean
+        cleanOldIcons: Boolean,
+        preferArgb8888: Boolean
     ): Result<PreparedMedia> {
         val dir = pendingUploadsDir(context)
         if (cleanOldIcons) {
@@ -168,7 +180,7 @@ object MediaPrepHelper {
                 context = context,
                 uri = uri,
                 maxDimensionPx = maxDimensionPx,
-                preferArgb8888 = (outputFormat == Bitmap.CompressFormat.PNG)
+                preferArgb8888 = preferArgb8888
             )
 
             var finalMime = mimeType

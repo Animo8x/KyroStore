@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.util.Base64
 import com.example.R
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
@@ -10,6 +11,7 @@ import com.example.data.model.AppStatus
 import com.example.data.model.PublisherProfile
 import com.example.data.model.StoreApp
 import com.example.system.ApkInspector
+import com.example.system.KyroCloudUrls
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -23,28 +25,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import android.util.Base64
-import com.example.system.KyroCloudUrls
+import okhttp3.Call
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLongArray
 
 class StorageUploadException(
     val httpCode: Int,
@@ -344,9 +350,10 @@ class PublisherRepository(
 
     private val uploadHttpClient: OkHttpClient by lazy {
         httpClient.newBuilder()
-            .connectTimeout(25, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.MINUTES)
-            .writeTimeout(15, TimeUnit.MINUTES)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.MINUTES)
+            .writeTimeout(5, TimeUnit.MINUTES)
             .callTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
@@ -367,8 +374,14 @@ class PublisherRepository(
 
     suspend fun deleteApkManifestIfOwned(apkUrl: String) {
         val manifestId = KyroCloudUrls.extractApkManifestId(apkUrl) ?: return
+        deleteApkManifestByIdIfOwned(manifestId)
+    }
+
+    suspend fun deleteApkManifestByIdIfOwned(manifestId: String) {
+        val cleanId = manifestId.trim()
+        if (cleanId.isBlank()) return
         runCatching {
-            db.collection("apk_manifests").document(manifestId).delete().await()
+            db.collection("apk_manifests").document(cleanId).delete().await()
         }
     }
 
@@ -376,6 +389,11 @@ class PublisherRepository(
         val clean = ApkInspector.normalizeHttpsUrl(mediaUrl)
         val uri = runCatching { android.net.Uri.parse(clean) }.getOrNull() ?: return
         val mediaId = KyroCloudUrls.extractMediaId(uri) ?: return
+        val chunkedManifestId = KyroCloudUrls.extractChunkedMediaManifestId(mediaId)
+        if (chunkedManifestId != null) {
+            deleteApkManifestByIdIfOwned(chunkedManifestId)
+            return
+        }
         runCatching {
             db.collection("app_media").document(mediaId).delete().await()
         }
@@ -401,8 +419,8 @@ class PublisherRepository(
         }
 
         val probeClient = uploadHttpClient.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
             .build()
 
         var sawDefiniteMissing = false
@@ -435,7 +453,8 @@ class PublisherRepository(
 
     /**
      * Resumable background-friendly APK uploader used by ApkUploadService.
-     * Supports chunk-level Pause/Resume + automatic per-chunk retries on weak connections.
+     * Uses 6 multiplexed HTTP/2 connections via Firestore REST `:commit` (or Firebase Storage if enabled)
+     * with real-time byte streaming progress and contiguous chunk checkpoints.
      */
     suspend fun uploadApkResumable(
         file: File,
@@ -445,7 +464,8 @@ class PublisherRepository(
         startChunkIndex: Int = 0,
         isPaused: () -> Boolean = { false },
         isCancelled: () -> Boolean = { false },
-        onModeResolved: (supportsPauseResume: Boolean, manifestId: String, chunkCount: Int) -> Unit = { _, _, _ -> },
+        onCallCreated: (Call) -> Unit = {},
+        onModeResolved: suspend (supportsPauseResume: Boolean, manifestId: String, chunkCount: Int) -> Unit = { _, _, _ -> },
         onProgress: (bytesSent: Long, totalBytes: Long, completedChunks: Int) -> Unit = { _, _, _ -> }
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
@@ -456,7 +476,6 @@ class PublisherRepository(
                 )
             }
 
-            val totalBytes = file.length()
             val idToken = auth.currentUser?.getIdToken(false)?.await()?.token
                 ?: return@withContext Result.failure(StorageUploadException(401, "Missing auth token"))
 
@@ -471,6 +490,7 @@ class PublisherRepository(
                         objectPath = objectPath,
                         mimeType = "application/vnd.android.package-archive",
                         idToken = idToken,
+                        onCallCreated = onCallCreated,
                         onProgress = { sent, total ->
                             if (isCancelled()) throw CancellationException("Cancelled by user")
                             if (isPaused()) throw UploadPausedException()
@@ -489,6 +509,7 @@ class PublisherRepository(
                                 objectPath = objectPath,
                                 mimeType = "application/vnd.android.package-archive",
                                 idToken = refreshed,
+                                onCallCreated = onCallCreated,
                                 onProgress = { sent, total ->
                                     if (isCancelled()) throw CancellationException("Cancelled by user")
                                     if (isPaused()) throw UploadPausedException()
@@ -506,14 +527,18 @@ class PublisherRepository(
                 }
             }
 
-            uploadApkChunksToFirestore(
+            uploadChunkedDocumentToFirestore(
                 uid = uid,
                 file = file,
+                chunkSize = APK_CHUNK_SIZE_BYTES,
+                manifestFileName = file.name.take(200).ifBlank { "app.apk" },
                 sha256 = sha256,
                 existingManifestId = existingManifestId,
                 startChunkIndex = startChunkIndex,
+                urlBuilder = KyroCloudUrls::apkUrl,
                 isPaused = isPaused,
                 isCancelled = isCancelled,
+                onCallCreated = onCallCreated,
                 onManifestReady = { manifestId, chunkCount ->
                     onModeResolved(true, manifestId, chunkCount)
                 },
@@ -531,9 +556,8 @@ class PublisherRepository(
     }
 
     /**
-     * Probes Firebase Storage with a 0-byte GET before attempting a streaming upload (so non-existent
-     * Storage buckets never trigger HTTP/2 RST_STREAM mid-body). When Storage is unprovisioned,
-     * uploads seamlessly to Firestore Cloud Media (images) or chunked Firestore APK Hosting (up to 50 MB).
+     * Probes Firebase Storage with a fast 0-byte GET. When Storage is unprovisioned,
+     * uploads seamlessly via parallel HTTP/2 Firestore REST commits.
      */
     suspend fun uploadFileToFirebaseStorage(
         file: File,
@@ -590,14 +614,21 @@ class PublisherRepository(
                 resolvedStorageBucket = null
             }
 
-            // Upload via Firestore Cloud Media / Chunked APK Hosting
             if (mimeType.startsWith("image/")) {
-                uploadImageToFirestoreMedia(uid = uid, file = file, mimeType = mimeType, onProgress = onProgress)
+                uploadMediaResumable(
+                    file = file,
+                    objectPath = objectPath,
+                    mimeType = mimeType,
+                    onProgress = { sent, total, _ -> onProgress(sent, total) }
+                )
             } else {
-                uploadApkChunksToFirestore(
+                uploadChunkedDocumentToFirestore(
                     uid = uid,
                     file = file,
+                    chunkSize = APK_CHUNK_SIZE_BYTES,
+                    manifestFileName = file.name.take(200).ifBlank { "app.apk" },
                     sha256 = sha256,
+                    urlBuilder = KyroCloudUrls::apkUrl,
                     onProgress = { sent, total, _ -> onProgress(sent, total) }
                 )
             }
@@ -610,16 +641,20 @@ class PublisherRepository(
     }
 
     /**
-     * Resumable & retry-resilient background image uploader for app icons and screenshots.
-     * Supports Pause/Resume interruption and weak-network automatic retries.
+     * Resumable, HTTP/2 parallel chunked uploader for App Icons and Screenshots.
+     * Supports mid-image Pause/Resume from exact chunk checkpoint without resetting to 0%.
      */
     suspend fun uploadMediaResumable(
         file: File,
         objectPath: String,
         mimeType: String,
+        existingManifestId: String = "",
+        startChunkIndex: Int = 0,
         isPaused: () -> Boolean = { false },
         isCancelled: () -> Boolean = { false },
-        onProgress: (bytesSent: Long, totalBytes: Long) -> Unit = { _, _ -> }
+        onCallCreated: (Call) -> Unit = {},
+        onModeResolved: suspend (supportsPauseResume: Boolean, manifestId: String, chunkCount: Int) -> Unit = { _, _, _ -> },
+        onProgress: (bytesSent: Long, totalBytes: Long, completedChunks: Int) -> Unit = { _, _, _ -> }
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val uid = requireUserId()
@@ -632,59 +667,93 @@ class PublisherRepository(
             if (isPaused()) throw UploadPausedException()
 
             val totalBytes = file.length()
-            onProgress(0L, totalBytes)
 
             val idToken = auth.currentUser?.getIdToken(false)?.await()?.token
                 ?: return@withContext Result.failure(StorageUploadException(401, "Missing auth token"))
 
-            val activeBucket = probeAvailableStorageBucket(idToken)
-            if (activeBucket != null) {
-                val attempt = executeStreamingUpload(
-                    file = file,
-                    bucket = activeBucket,
-                    objectPath = objectPath,
-                    mimeType = mimeType,
-                    idToken = idToken,
-                    onProgress = { sent, total ->
-                        if (isCancelled()) throw CancellationException("Cancelled by user")
-                        if (isPaused()) throw UploadPausedException()
-                        onProgress(sent, total)
-                    }
-                )
-                if (attempt.isSuccess) return@withContext attempt
+            // Use Firebase Storage only if provisioned and not resuming an existing Firestore manifest
+            if (existingManifestId.isBlank()) {
+                val activeBucket = probeAvailableStorageBucket(idToken)
+                if (activeBucket != null) {
+                    val attempt = executeStreamingUpload(
+                        file = file,
+                        bucket = activeBucket,
+                        objectPath = objectPath,
+                        mimeType = mimeType,
+                        idToken = idToken,
+                        onCallCreated = onCallCreated,
+                        onProgress = { sent, total ->
+                            if (isCancelled()) throw CancellationException("Cancelled by user")
+                            if (isPaused()) throw UploadPausedException()
+                            onProgress(sent, total, 0)
+                        }
+                    )
+                    if (attempt.isSuccess) return@withContext attempt
 
-                val failure = attempt.exceptionOrNull()
-                if (failure is StorageUploadException && failure.httpCode == 401) {
-                    val refreshed = auth.currentUser?.getIdToken(true)?.await()?.token
-                    if (!refreshed.isNullOrBlank()) {
-                        val retry = executeStreamingUpload(
-                            file = file,
-                            bucket = activeBucket,
-                            objectPath = objectPath,
-                            mimeType = mimeType,
-                            idToken = refreshed,
-                            onProgress = { sent, total ->
-                                if (isCancelled()) throw CancellationException("Cancelled by user")
-                                if (isPaused()) throw UploadPausedException()
-                                onProgress(sent, total)
-                            }
-                        )
-                        if (retry.isSuccess) return@withContext retry
+                    val failure = attempt.exceptionOrNull()
+                    if (failure is StorageUploadException && failure.httpCode == 401) {
+                        val refreshed = auth.currentUser?.getIdToken(true)?.await()?.token
+                        if (!refreshed.isNullOrBlank()) {
+                            val retry = executeStreamingUpload(
+                                file = file,
+                                bucket = activeBucket,
+                                objectPath = objectPath,
+                                mimeType = mimeType,
+                                idToken = refreshed,
+                                onCallCreated = onCallCreated,
+                                onProgress = { sent, total ->
+                                    if (isCancelled()) throw CancellationException("Cancelled by user")
+                                    if (isPaused()) throw UploadPausedException()
+                                    onProgress(sent, total, 0)
+                                }
+                            )
+                            if (retry.isSuccess) return@withContext retry
+                        }
                     }
+                    if (failure is StorageUploadException && failure.httpCode != 404 && failure.httpCode != 403) {
+                        return@withContext Result.failure(failure)
+                    }
+                    storageBucketMissing = true
+                    resolvedStorageBucket = null
                 }
-                if (failure is StorageUploadException && failure.httpCode != 404 && failure.httpCode != 403) {
-                    return@withContext Result.failure(failure)
-                }
-                storageBucketMissing = true
-                resolvedStorageBucket = null
             }
 
-            uploadImageToFirestoreMedia(
+            // Tiny < 100 byte edge-case image falls back to single app_media doc (rules require sizeBytes >= 100 for manifests)
+            if (totalBytes < 100L) {
+                return@withContext uploadSingleSmallImageToFirestoreMedia(
+                    uid = uid,
+                    file = file,
+                    mimeType = mimeType,
+                    isPaused = isPaused,
+                    isCancelled = isCancelled,
+                    onCallCreated = onCallCreated,
+                    onProgress = { sent, total -> onProgress(sent, total, if (sent >= total) 1 else 0) }
+                )
+            }
+
+            val ext = when (mimeType) {
+                "image/png" -> "png"
+                "image/jpeg" -> "jpg"
+                else -> "webp"
+            }
+            val manifestFileName = file.name.take(200).ifBlank { "media.$ext" }
+                .let { if (it.contains('.')) it else "$it.$ext" }
+
+            uploadChunkedDocumentToFirestore(
                 uid = uid,
                 file = file,
-                mimeType = mimeType,
+                chunkSize = mediaChunkSizeFor(totalBytes),
+                manifestFileName = manifestFileName,
+                sha256 = "",
+                existingManifestId = existingManifestId,
+                startChunkIndex = startChunkIndex,
+                urlBuilder = KyroCloudUrls::chunkedMediaUrl,
                 isPaused = isPaused,
                 isCancelled = isCancelled,
+                onCallCreated = onCallCreated,
+                onManifestReady = { manifestId, chunkCount ->
+                    onModeResolved(true, manifestId, chunkCount)
+                },
                 onProgress = onProgress
             )
         } catch (p: UploadPausedException) {
@@ -698,263 +767,369 @@ class PublisherRepository(
         }
     }
 
-    private suspend fun uploadImageToFirestoreMedia(
+    private suspend fun uploadSingleSmallImageToFirestoreMedia(
         uid: String,
         file: File,
         mimeType: String,
-        isPaused: () -> Boolean = { false },
-        isCancelled: () -> Boolean = { false },
+        isPaused: () -> Boolean,
+        isCancelled: () -> Boolean,
+        onCallCreated: (Call) -> Unit,
         onProgress: (Long, Long) -> Unit
     ): Result<String> {
         val total = file.length()
         if (total > 750_000L) {
             return Result.failure(StorageUploadException(413, "Image exceeds 750 KB limit"))
         }
-        if (isCancelled()) throw CancellationException("Cancelled by user")
-        if (isPaused()) throw UploadPausedException()
-
-        onProgress((total / 3L).coerceAtLeast(1L), total)
         val bytes = file.readBytes()
         val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
         val mediaId = "m_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val safeMime = when (mimeType) {
             "image/png", "image/jpeg", "image/webp" -> mimeType
-            else -> "image/jpeg"
+            else -> "image/webp"
         }
-        val mediaRef = db.collection("app_media").document(mediaId)
-        val payload = mapOf(
-            "ownerId" to uid,
-            "mimeType" to safeMime,
-            "sizeBytes" to bytes.size,
-            "dataBase64" to encoded,
-            "createdAt" to FieldValue.serverTimestamp()
+
+        val fields = linkedMapOf<String, JSONObject>(
+            "ownerId" to strVal(uid),
+            "mimeType" to strVal(safeMime),
+            "sizeBytes" to intVal(bytes.size.toLong()),
+            "dataBase64" to strVal(encoded)
         )
 
-        var attempt = 0
-        var lastErr: Throwable? = null
-        while (attempt < 5) {
-            if (isCancelled()) throw CancellationException("Cancelled by user")
-            if (isPaused()) throw UploadPausedException()
-            try {
-                val alreadyExists = if (attempt > 0) {
-                    runCatching { mediaRef.get().await().exists() }.getOrDefault(false)
-                } else {
-                    false
-                }
-                if (!alreadyExists) {
-                    mediaRef.set(payload).await()
-                }
-                if (isCancelled()) {
-                    runCatching { mediaRef.delete().await() }
-                    throw CancellationException("Cancelled by user")
-                }
-                if (isPaused()) {
-                    runCatching { mediaRef.delete().await() }
-                    throw UploadPausedException()
-                }
-                onProgress(total, total)
-                return Result.success(KyroCloudUrls.mediaUrl(mediaId))
-            } catch (t: Throwable) {
-                if (t is UploadPausedException || t is CancellationException) throw t
-                if (t is FirebaseFirestoreException &&
-                    t.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                ) {
-                    val existsNow = runCatching { mediaRef.get().await().exists() }.getOrDefault(false)
-                    if (existsNow) {
-                        onProgress(total, total)
-                        return Result.success(KyroCloudUrls.mediaUrl(mediaId))
-                    }
-                    return Result.failure(StorageUploadException(403, t.localizedMessage ?: "Permission denied"))
-                }
-                lastErr = t
-                attempt++
-                if (attempt < 5) {
-                    val waitMs = 1500L * attempt
-                    var waited = 0L
-                    while (waited < waitMs) {
-                        if (isCancelled()) throw CancellationException("Cancelled by user")
-                        if (isPaused()) throw UploadPausedException()
-                        kotlinx.coroutines.delay(250L)
-                        waited += 250L
-                    }
-                }
+        val commitRes = executeFirestoreCreateWithRetry(
+            documentPath = "app_media/$mediaId",
+            fields = fields,
+            serverTimestampField = "createdAt",
+            isPaused = isPaused,
+            isCancelled = isCancelled,
+            onCallCreated = onCallCreated,
+            onByteDelta = { written, jsonLen ->
+                val approx = ((written.toDouble() / jsonLen.coerceAtLeast(1L)) * total)
+                    .toLong()
+                    .coerceIn(0L, total)
+                onProgress(approx, total)
             }
-        }
-        val ffe = lastErr?.let { err ->
-            generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-        }
-        val code = if (ffe?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) 403 else 0
-        return Result.failure(
-            StorageUploadException(code, lastErr?.localizedMessage ?: "Failed to upload image")
+        )
+
+        return commitRes.fold(
+            onSuccess = {
+                onProgress(total, total)
+                Result.success(KyroCloudUrls.mediaUrl(mediaId))
+            },
+            onFailure = { err ->
+                if (err is UploadPausedException || err is CancellationException) throw err
+                val storageErr = err as? StorageUploadException
+                Result.failure(
+                    storageErr ?: StorageUploadException(0, err.localizedMessage ?: "Failed to upload image")
+                )
+            }
         )
     }
 
-    private suspend fun uploadApkChunksToFirestore(
+    /**
+     * Core parallel HTTP/2 chunked uploader targeting `apk_manifests/{manifestId}/chunks/{index}`.
+     * Uses 6 concurrent OkHttp calls sharing HTTP/2, contiguous completed-chunk watermark tracking,
+     * and REST `:commit` with `currentDocument.exists = false` so retries/resumes never hit extra GETs.
+     */
+    private suspend fun uploadChunkedDocumentToFirestore(
         uid: String,
         file: File,
+        chunkSize: Int,
+        manifestFileName: String,
         sha256: String,
         existingManifestId: String = "",
         startChunkIndex: Int = 0,
+        urlBuilder: (String) -> String,
         isPaused: () -> Boolean = { false },
         isCancelled: () -> Boolean = { false },
-        onManifestReady: (manifestId: String, chunkCount: Int) -> Unit = { _, _ -> },
+        onCallCreated: (Call) -> Unit = {},
+        onManifestReady: suspend (manifestId: String, chunkCount: Int) -> Unit = { _, _ -> },
         onProgress: (bytesSent: Long, totalBytes: Long, completedChunks: Int) -> Unit
     ): Result<String> {
         val total = file.length()
-        val maxFirestoreApkBytes = 50L * 1024L * 1024L // 50 MB
-        if (total > maxFirestoreApkBytes) {
-            return Result.failure(StorageUploadException(413, "APK exceeds 50 MB without Firebase Storage"))
+        val maxFirestoreBytes = 50L * 1024L * 1024L
+        if (total > maxFirestoreBytes) {
+            return Result.failure(StorageUploadException(413, "File exceeds 50 MB without Firebase Storage"))
         }
-        val chunkSize = 450 * 1024 // 450 KB raw -> ~600 KB base64 (< 750 KB rule cap)
-        val chunkCount = ((total + chunkSize - 1) / chunkSize).toInt().coerceAtLeast(1)
+        val chunkCount = ((total + chunkSize - 1) / chunkSize).toInt().coerceIn(1, 120)
         val resumeStart = startChunkIndex.coerceIn(0, chunkCount)
 
         val manifestId = existingManifestId.trim().ifBlank {
             "a_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         }
-        val manifestRef = db.collection("apk_manifests").document(manifestId)
 
-        val manifestPayload = mapOf<String, Any?>(
-            "ownerId" to uid,
-            "fileName" to file.name.take(200),
-            "sizeBytes" to total,
-            "chunkCount" to chunkCount,
-            "chunkSizeBytes" to chunkSize,
-            "sha256" to sha256.takeIf { it.isNotBlank() }?.take(64),
-            "createdAt" to FieldValue.serverTimestamp()
-        ).filterValues { it != null }
-
-        // Only create manifest if it does not exist yet (firestore.rules sets allow update: if false)
-        val manifestExists = if (existingManifestId.isNotBlank()) {
-            runCatching { manifestRef.get().await().exists() }.getOrDefault(false)
-        } else {
-            false
-        }
-        if (!manifestExists) {
-            manifestRef.set(manifestPayload).await()
-        }
+        // Persist manifestId & chunkCount immediately before network traffic begins so Pause never loses it
         onManifestReady(manifestId, chunkCount)
 
-        val initialUploaded = (resumeStart.toLong() * chunkSize.toLong()).coerceAtMost(total)
-        val uploadedBytes = AtomicLong(initialUploaded)
-        onProgress(initialUploaded, total, resumeStart)
+        if (isCancelled()) throw CancellationException("Cancelled by user")
+        if (isPaused()) throw UploadPausedException()
 
-        if (resumeStart >= chunkCount) {
-            return Result.success(KyroCloudUrls.apkUrl(manifestId))
+        val manifestFields = linkedMapOf<String, JSONObject>(
+            "ownerId" to strVal(uid),
+            "fileName" to strVal(manifestFileName.take(200).ifBlank { "file.bin" }),
+            "sizeBytes" to intVal(total),
+            "chunkCount" to intVal(chunkCount.toLong()),
+            "chunkSizeBytes" to intVal(chunkSize.toLong())
+        )
+        val cleanSha = sha256.trim()
+        if (cleanSha.isNotEmpty()) {
+            manifestFields["sha256"] = strVal(cleanSha.take(64))
         }
 
-        try {
-            FileInputStream(file).use { input ->
-                var skipped = 0L
-                val toSkip = resumeStart.toLong() * chunkSize.toLong()
-                while (skipped < toSkip) {
-                    val s = input.skip(toSkip - skipped)
-                    if (s <= 0L) {
-                        val b = input.read()
-                        if (b == -1) break
-                        skipped += 1L
-                    } else {
-                        skipped += s
-                    }
+        executeFirestoreCreateWithRetry(
+            documentPath = "apk_manifests/$manifestId",
+            fields = manifestFields,
+            serverTimestampField = "createdAt",
+            isPaused = isPaused,
+            isCancelled = isCancelled,
+            onCallCreated = onCallCreated,
+            onByteDelta = { _, _ -> }
+        ).getOrElse { err ->
+            if (err is UploadPausedException || err is CancellationException) throw err
+            val storageErr = err as? StorageUploadException
+            return Result.failure(
+                storageErr ?: StorageUploadException(0, err.localizedMessage ?: "Failed to create upload manifest")
+            )
+        }
+
+        val confirmedStartBytes = (resumeStart.toLong() * chunkSize.toLong()).coerceAtMost(total)
+        onProgress(confirmedStartBytes, total, resumeStart)
+
+        if (resumeStart >= chunkCount) {
+            return Result.success(urlBuilder(manifestId))
+        }
+
+        // Contiguous watermark state shared safely across 6 parallel HTTP/2 workers
+        val stateLock = Any()
+        val completedFlags = BooleanArray(chunkCount) { it < resumeStart }
+        var contiguousDone = resumeStart
+        val inFlightChunkBytes = AtomicLongArray(chunkCount)
+        val nextIndexToClaim = AtomicInteger(resumeStart)
+
+        fun computeChunkByteLength(chunkIdx: Int): Int {
+            val offset = chunkIdx.toLong() * chunkSize.toLong()
+            val remaining = (total - offset).coerceAtLeast(0L)
+            return remaining.coerceAtMost(chunkSize.toLong()).toInt()
+        }
+
+        fun computeTotalSentBytesLocked(): Long {
+            var sum = 0L
+            for (i in 0 until chunkCount) {
+                sum += if (completedFlags[i]) {
+                    computeChunkByteLength(i).toLong()
+                } else {
+                    inFlightChunkBytes.get(i)
                 }
+            }
+            return sum.coerceIn(0L, total)
+        }
 
-                val batchBuffer = ArrayList<Pair<Int, String>>(3)
-                val batchSizes = ArrayList<Int>(3)
-                val rawBuf = ByteArray(chunkSize)
+        val workerCount = (chunkCount - resumeStart).coerceIn(1, MAX_PARALLEL_UPLOAD_WORKERS)
 
-                suspend fun writeChunkWithRetry(chunkIdx: Int, encoded: String) {
-                    val chunkRef = manifestRef.collection("chunks").document(chunkIdx.toString())
-                    val chunkPayload = mapOf(
-                        "ownerId" to uid,
-                        "index" to chunkIdx,
-                        "dataBase64" to encoded
-                    )
-                    var attempt = 0
-                    var lastErr: Throwable? = null
-                    while (attempt < 5) {
-                        if (isCancelled()) throw CancellationException("Cancelled by user")
-                        if (isPaused()) throw UploadPausedException()
-                        try {
-                            // On first batch after resume or any retry, guard against already-existing chunk (update is denied)
-                            val mustCheckExists = attempt > 0 || chunkIdx < resumeStart + 3
-                            val alreadyPresent = if (mustCheckExists) {
-                                runCatching { chunkRef.get().await().exists() }.getOrDefault(false)
-                            } else {
-                                false
-                            }
-                            if (!alreadyPresent) {
-                                chunkRef.set(chunkPayload).await()
-                            }
-                            return
-                        } catch (t: Throwable) {
-                            if (t is UploadPausedException || t is CancellationException) throw t
-                            if (t is FirebaseFirestoreException &&
-                                t.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
-                            ) {
-                                val existsNow = runCatching { chunkRef.get().await().exists() }.getOrDefault(false)
-                                if (existsNow) return
-                                throw t
-                            }
-                            lastErr = t
-                            attempt++
-                            if (attempt < 5) {
-                                kotlinx.coroutines.delay(1500L * attempt)
+        try {
+            coroutineScope {
+                val workers = List(workerCount) {
+                    async(Dispatchers.IO) {
+                        val rawBuf = ByteArray(chunkSize)
+                        RandomAccessFile(file, "r").use { raf ->
+                            while (true) {
+                                if (isCancelled()) throw CancellationException("Cancelled by user")
+                                if (isPaused()) throw UploadPausedException()
+
+                                val chunkIdx = nextIndexToClaim.getAndIncrement()
+                                if (chunkIdx >= chunkCount) break
+
+                                val fileOffset = chunkIdx.toLong() * chunkSize.toLong()
+                                val expectedLen = computeChunkByteLength(chunkIdx)
+                                if (expectedLen <= 0) break
+
+                                raf.seek(fileOffset)
+                                var readTotal = 0
+                                while (readTotal < expectedLen) {
+                                    val r = raf.read(rawBuf, readTotal, expectedLen - readTotal)
+                                    if (r <= 0) break
+                                    readTotal += r
+                                }
+                                if (readTotal <= 0) break
+
+                                val encoded = Base64.encodeToString(rawBuf, 0, readTotal, Base64.NO_WRAP)
+                                val chunkFields = linkedMapOf<String, JSONObject>(
+                                    "ownerId" to strVal(uid),
+                                    "index" to intVal(chunkIdx.toLong()),
+                                    "dataBase64" to strVal(encoded)
+                                )
+
+                                var lastProgressEmit = 0L
+                                executeFirestoreCreateWithRetry(
+                                    documentPath = "apk_manifests/$manifestId/chunks/$chunkIdx",
+                                    fields = chunkFields,
+                                    serverTimestampField = null,
+                                    isPaused = isPaused,
+                                    isCancelled = isCancelled,
+                                    onCallCreated = onCallCreated,
+                                    onByteDelta = { writtenJsonBytes, totalJsonBytes ->
+                                        val approxChunkBytes = ((writtenJsonBytes.toDouble() / totalJsonBytes.coerceAtLeast(1L)) * readTotal)
+                                            .toLong()
+                                            .coerceIn(0L, readTotal.toLong())
+                                        inFlightChunkBytes.set(chunkIdx, approxChunkBytes)
+
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastProgressEmit >= 180L) {
+                                            lastProgressEmit = now
+                                            val (snapshotSent, snapshotContiguous) = synchronized(stateLock) {
+                                                computeTotalSentBytesLocked() to contiguousDone
+                                            }
+                                            onProgress(snapshotSent, total, snapshotContiguous)
+                                        }
+                                    }
+                                ).getOrElse { throw it }
+
+                                inFlightChunkBytes.set(chunkIdx, 0L)
+                                val (snapshotSent, snapshotContiguous) = synchronized(stateLock) {
+                                    completedFlags[chunkIdx] = true
+                                    while (contiguousDone < chunkCount && completedFlags[contiguousDone]) {
+                                        contiguousDone++
+                                    }
+                                    computeTotalSentBytesLocked() to contiguousDone
+                                }
+                                onProgress(snapshotSent, total, snapshotContiguous)
                             }
                         }
                     }
-                    throw lastErr ?: IllegalStateException("Failed to upload chunk #$chunkIdx")
                 }
-
-                suspend fun flushBatch(batch: List<Pair<Int, String>>, byteSizes: List<Int>) {
-                    coroutineScope {
-                        batch.mapIndexed { i, (chunkIdx, encoded) ->
-                            val chunkBytes = byteSizes[i]
-                            async(Dispatchers.IO) {
-                                writeChunkWithRetry(chunkIdx, encoded)
-                                uploadedBytes.addAndGet(chunkBytes.toLong())
-                            }
-                        }.awaitAll()
-                    }
-                    val highestCompleted = (batch.maxOf { it.first } + 1).coerceAtMost(chunkCount)
-                    onProgress(uploadedBytes.get().coerceAtMost(total), total, highestCompleted)
-                }
-
-                for (index in resumeStart until chunkCount) {
-                    if (isCancelled()) throw CancellationException("Cancelled by user")
-                    if (isPaused()) throw UploadPausedException()
-
-                    var offset = 0
-                    while (offset < chunkSize) {
-                        val read = input.read(rawBuf, offset, chunkSize - offset)
-                        if (read <= 0) break
-                        offset += read
-                    }
-                    if (offset <= 0) break
-
-                    val encoded = Base64.encodeToString(rawBuf, 0, offset, Base64.NO_WRAP)
-                    batchBuffer.add(index to encoded)
-                    batchSizes.add(offset)
-
-                    if (batchBuffer.size >= 3) {
-                        flushBatch(batchBuffer.toList(), batchSizes.toList())
-                        batchBuffer.clear()
-                        batchSizes.clear()
-                    }
-                }
-                if (batchBuffer.isNotEmpty()) {
-                    flushBatch(batchBuffer.toList(), batchSizes.toList())
-                }
+                workers.awaitAll()
             }
-            return Result.success(KyroCloudUrls.apkUrl(manifestId))
+
+            onProgress(total, total, chunkCount)
+            return Result.success(urlBuilder(manifestId))
         } catch (p: UploadPausedException) {
             throw p
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
+            val storageErr = t as? StorageUploadException
+            if (storageErr != null) {
+                return Result.failure(storageErr)
+            }
             val ffe = generateSequence(t) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
             val code = if (ffe?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) 403 else 0
-            return Result.failure(StorageUploadException(code, t.localizedMessage ?: "Failed to upload APK chunks"))
+            return Result.failure(StorageUploadException(code, t.localizedMessage ?: "Failed to upload chunks"))
         }
+    }
+
+    /**
+     * Executes a single Firestore REST v1 `:commit` document create with `currentDocument.exists = false`.
+     * HTTP 200 and HTTP 409 (already exists from an earlier attempt/resume) both succeed immediately.
+     * HTTP 401 refreshes the Firebase ID token once and retries cleanly.
+     */
+    private suspend fun executeFirestoreCreateWithRetry(
+        documentPath: String,
+        fields: Map<String, JSONObject>,
+        serverTimestampField: String?,
+        isPaused: () -> Boolean,
+        isCancelled: () -> Boolean,
+        onCallCreated: (Call) -> Unit,
+        onByteDelta: (writtenBytes: Long, totalBodyBytes: Long) -> Unit
+    ): Result<Unit> {
+        val projectId = appContext.getString(R.string.project_id).trim()
+        val databaseId = appContext.getString(R.string.firestore_database_id).trim()
+            .ifBlank { "(default)" }
+        val appId = appContext.getString(R.string.google_app_id).trim()
+
+        val payloadBytes = buildFirestoreCreateCommitJson(
+            projectId = projectId,
+            databaseId = databaseId,
+            documentPath = documentPath,
+            fields = fields,
+            serverTimestampField = serverTimestampField
+        ).toByteArray(Charsets.UTF_8)
+
+        val commitUrl =
+            "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents:commit"
+
+        var attempt = 0
+        var lastError: Throwable? = null
+        var forceRefreshToken = false
+
+        while (attempt < 5) {
+            if (isCancelled()) throw CancellationException("Cancelled by user")
+            if (isPaused()) throw UploadPausedException()
+
+            val token = auth.currentUser?.getIdToken(forceRefreshToken)?.await()?.token
+                ?: return Result.failure(StorageUploadException(401, "Missing auth token"))
+            forceRefreshToken = false
+
+            val body = CountingBytesRequestBody(
+                bytes = payloadBytes,
+                contentType = "application/json; charset=utf-8".toMediaType(),
+                isPaused = isPaused,
+                isCancelled = isCancelled,
+                onBytesWritten = onByteDelta
+            )
+
+            val request = Request.Builder()
+                .url(commitUrl)
+                .post(body)
+                .addHeader("Authorization", "Bearer $token")
+                .addHeader("x-firebase-gmpid", appId)
+                .build()
+
+            val call = uploadHttpClient.newCall(request)
+            onCallCreated(call)
+
+            try {
+                call.execute().use { response ->
+                    val respText = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        return Result.success(Unit)
+                    }
+                    // HTTP 409 CONFLICT or FAILED_PRECONDITION ("exists: false" failed) means document is ALREADY stored!
+                    if (response.code == 409 ||
+                        (response.code == 400 && respText.contains("ALREADY_EXISTS", ignoreCase = true))
+                    ) {
+                        return Result.success(Unit)
+                    }
+                    if (response.code == 401) {
+                        forceRefreshToken = true
+                        attempt++
+                        continue
+                    }
+                    if (response.code == 403 || response.code == 400 || response.code == 413) {
+                        val parsedMsg = runCatching {
+                            JSONObject(respText).optJSONObject("error")?.optString("message")
+                        }.getOrNull()?.takeIf { it.isNotBlank() } ?: respText.ifBlank { response.message }
+                        return Result.failure(StorageUploadException(response.code, parsedMsg))
+                    }
+                    lastError = StorageUploadException(
+                        response.code,
+                        "HTTP ${response.code} ${response.message}"
+                    )
+                }
+            } catch (p: UploadPausedException) {
+                throw p
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (isCancelled()) throw CancellationException("Cancelled by user")
+                if (isPaused()) throw UploadPausedException()
+                lastError = t
+            }
+
+            attempt++
+            if (attempt < 5) {
+                val waitMs = 900L * attempt
+                var waited = 0L
+                while (waited < waitMs) {
+                    if (isCancelled()) throw CancellationException("Cancelled by user")
+                    if (isPaused()) throw UploadPausedException()
+                    delay(150L)
+                    waited += 150L
+                }
+            }
+        }
+
+        return Result.failure(
+            lastError ?: StorageUploadException(0, "Network timeout uploading to Firestore")
+        )
     }
 
     private fun executeStreamingUpload(
@@ -963,6 +1138,7 @@ class PublisherRepository(
         objectPath: String,
         mimeType: String,
         idToken: String,
+        onCallCreated: (Call) -> Unit = {},
         onProgress: (Long, Long) -> Unit
     ): Result<String> {
         val encodedName = URLEncoder.encode(objectPath, "UTF-8").replace("+", "%20")
@@ -977,7 +1153,10 @@ class PublisherRepository(
             .post(body)
             .build()
 
-        uploadHttpClient.newCall(request).execute().use { response ->
+        val call = uploadHttpClient.newCall(request)
+        onCallCreated(call)
+
+        call.execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val parsedMsg = runCatching {
@@ -996,6 +1175,30 @@ class PublisherRepository(
                 "https://firebasestorage.googleapis.com/v0/b/$bucket/o/$encodedResultName?alt=media"
             }
             return Result.success(downloadUrl)
+        }
+    }
+
+    private class CountingBytesRequestBody(
+        private val bytes: ByteArray,
+        private val contentType: MediaType,
+        private val isPaused: () -> Boolean,
+        private val isCancelled: () -> Boolean,
+        private val onBytesWritten: (Long, Long) -> Unit
+    ) : RequestBody() {
+        override fun contentType(): MediaType = contentType
+        override fun contentLength(): Long = bytes.size.toLong()
+        override fun writeTo(sink: BufferedSink) {
+            val total = bytes.size.toLong()
+            val step = 16 * 1024
+            var offset = 0
+            while (offset < bytes.size) {
+                if (isCancelled()) throw CancellationException("Cancelled by user")
+                if (isPaused()) throw UploadPausedException()
+                val count = minOf(step, bytes.size - offset)
+                sink.write(bytes, offset, count)
+                offset += count
+                onBytesWritten(offset.toLong(), total)
+            }
         }
     }
 
@@ -1019,6 +1222,59 @@ class PublisherRepository(
                     onProgress(sent.coerceAtMost(total), total)
                 }
             }
+        }
+    }
+
+    companion object {
+        const val APK_CHUNK_SIZE_BYTES = 450 * 1024 // 450 KB raw -> ~600 KB base64 (< 750 KB rule cap)
+        const val MAX_PARALLEL_UPLOAD_WORKERS = 6
+
+        fun mediaChunkSizeFor(totalBytes: Long): Int {
+            // Deterministic chunk size per file byte length so Pause/Resume always aligns to identical chunks,
+            // staying strictly inside firestore.rules: chunkSizeBytes in [1024..524288], chunkCount in [1..120].
+            if (totalBytes <= 0L) return 2048
+            val raw = ((totalBytes + 15L) / 16L).coerceIn(2048L, 65536L)
+            val aligned = ((raw + 1023L) / 1024L) * 1024L
+            val candidate = aligned.coerceIn(1024L, 524288L)
+            val minNeededForRuleCap = ((totalBytes + 119L) / 120L).coerceAtLeast(1024L)
+            return maxOf(candidate, minNeededForRuleCap).coerceIn(1024L, 524288L).toInt()
+        }
+
+        private fun strVal(value: String): JSONObject =
+            JSONObject().put("stringValue", value)
+
+        private fun intVal(value: Long): JSONObject =
+            JSONObject().put("integerValue", value.toString())
+
+        fun buildFirestoreCreateCommitJson(
+            projectId: String,
+            databaseId: String,
+            documentPath: String,
+            fields: Map<String, JSONObject>,
+            serverTimestampField: String?
+        ): String {
+            val fieldsObj = JSONObject()
+            fields.forEach { (k, v) -> fieldsObj.put(k, v) }
+
+            val writeObj = JSONObject()
+                .put("currentDocument", JSONObject().put("exists", false))
+                .put(
+                    "update",
+                    JSONObject()
+                        .put("name", "projects/$projectId/databases/$databaseId/documents/$documentPath")
+                        .put("fields", fieldsObj)
+                )
+
+            if (!serverTimestampField.isNullOrBlank()) {
+                val transform = JSONObject()
+                    .put("fieldPath", serverTimestampField)
+                    .put("setToServerValue", "REQUEST_TIME")
+                writeObj.put("updateTransforms", JSONArray().put(transform))
+            }
+
+            return JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
         }
     }
 }

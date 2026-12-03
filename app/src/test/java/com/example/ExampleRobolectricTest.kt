@@ -30,4 +30,28 @@ class ExampleRobolectricTest {
         val arContext = context.createConfigurationContext(arConfig)
         assertEquals("متجر كايرو", arContext.getString(R.string.app_name))
     }
+
+    @Test
+    fun `firestore REST commit JSON builds valid create payload with precondition`() {
+        val jsonStr = com.example.data.repository.PublisherRepository.buildFirestoreCreateCommitJson(
+            projectId = "proj-1",
+            databaseId = "db-1",
+            documentPath = "apk_manifests/a_abc/chunks/0",
+            fields = mapOf(
+                "ownerId" to org.json.JSONObject().put("stringValue", "uid123"),
+                "index" to org.json.JSONObject().put("integerValue", "0")
+            ),
+            serverTimestampField = "createdAt"
+        )
+        val root = org.json.JSONObject(jsonStr)
+        val write = root.getJSONArray("writes").getJSONObject(0)
+        assertEquals(false, write.getJSONObject("currentDocument").getBoolean("exists"))
+        assertEquals(
+            "projects/proj-1/databases/db-1/documents/apk_manifests/a_abc/chunks/0",
+            write.getJSONObject("update").getString("name")
+        )
+        val transform = write.getJSONArray("updateTransforms").getJSONObject(0)
+        assertEquals("createdAt", transform.getString("fieldPath"))
+        assertEquals("REQUEST_TIME", transform.getString("setToServerValue"))
+    }
 }

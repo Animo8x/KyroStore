@@ -166,7 +166,11 @@ class UploadController(
 
         val taskId = "icon_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val stagingDir = ApkUploadService.getUploadStagingDir(context)
-        val ext = if (prepared.mimeType == "image/png") "png" else "jpg"
+        val ext = when (prepared.mimeType) {
+            "image/webp" -> "webp"
+            "image/png" -> "png"
+            else -> "jpg"
+        }
         val stagedFile = File(stagingDir, "${taskId}.$ext")
 
         if (prepared.file.exists() && prepared.file.absolutePath != stagedFile.absolutePath) {
@@ -232,10 +236,14 @@ class UploadController(
             UploadTaskType.SCREENSHOTS.name
         ).filter { it.statusEnum() != UploadStatus.PUBLISHED }
 
-        // Preserve still-pending items and partial completed URLs if adding more screenshots mid-batch
+        // Preserve still-pending items, partial chunk checkpoint, and partial completed URLs if adding more screenshots mid-batch
         val carriedCompletedUrls = mutableListOf<String>()
         val carriedPendingEntries = mutableListOf<StagedMediaEntry>()
         var carriedCompletedBytes = 0L
+        var carriedActiveManifestId = ""
+        var carriedActiveNextChunk = 0
+        var carriedActiveChunkCount = 0
+        var carriedActiveUploadedBytes = 0L
 
         oldTasks.forEach { old ->
             val oldStatus = old.statusEnum()
@@ -245,7 +253,7 @@ class UploadController(
                 nm.cancel(5000 + (abs(old.taskId.hashCode()) % 10000) * 15)
                 uploadDao.deleteById(old.taskId)
             } else {
-                // Stop active worker cleanly first via cancel broadcast WITHOUT wiping un-uploaded staged files yet
+                // Stop active worker cleanly first via pause broadcast WITHOUT wiping un-uploaded staged files
                 context.startService(
                     Intent(context, ApkUploadService::class.java).apply {
                         action = ApkUploadService.ACTION_PAUSE
@@ -257,7 +265,18 @@ class UploadController(
                 )
                 val allOldItems = StagedMediaEntry.parseAll(old.mediaItemsSerialized)
                 val remainingIdx = old.completedItemsCount.coerceIn(0, allOldItems.size)
-                allOldItems.take(remainingIdx).forEach { carriedCompletedBytes += it.sizeBytes }
+                val finishedItemsBytes = allOldItems.take(remainingIdx).sumOf { it.sizeBytes }
+                carriedCompletedBytes += finishedItemsBytes
+                if (carriedPendingEntries.isEmpty() && old.manifestId.isNotBlank() && old.nextChunkIndex > 0) {
+                    val activeEntry = allOldItems.getOrNull(remainingIdx)
+                    if (activeEntry != null && File(activeEntry.filePath).exists()) {
+                        carriedActiveManifestId = old.manifestId
+                        carriedActiveNextChunk = old.nextChunkIndex
+                        carriedActiveChunkCount = old.chunkCount
+                        carriedActiveUploadedBytes = (old.bytesUploaded - finishedItemsBytes)
+                            .coerceIn(0L, activeEntry.sizeBytes)
+                    }
+                }
                 allOldItems.drop(remainingIdx).forEach { entry ->
                     if (File(entry.filePath).exists()) {
                         carriedPendingEntries.add(entry)
@@ -277,7 +296,11 @@ class UploadController(
 
         val newEntries = mutableListOf<StagedMediaEntry>()
         itemsToStage.forEachIndexed { idx, media ->
-            val ext = if (media.mimeType == "image/png") "png" else "jpg"
+            val ext = when (media.mimeType) {
+                "image/webp" -> "webp"
+                "image/png" -> "png"
+                else -> "jpg"
+            }
             val dest = File(stagingDir, "${taskId}_$idx.$ext")
             if (media.file.exists() && media.file.absolutePath != dest.absolutePath) {
                 media.file.copyTo(dest, overwrite = true)
@@ -304,13 +327,15 @@ class UploadController(
         val placeholderCompleted = carriedCompletedUrls.mapIndexed { idx, _ ->
             StagedMediaEntry(
                 filePath = "__done__$idx",
-                mimeType = "image/jpeg",
+                mimeType = "image/webp",
                 displayName = "screenshot_$idx",
                 sizeBytes = 0L
             )
         }
         val combinedItems = placeholderCompleted + allPending
         val totalBytes = carriedCompletedBytes + allPending.sumOf { it.sizeBytes }
+        val initialBytesUploaded = (carriedCompletedBytes + carriedActiveUploadedBytes)
+            .coerceAtMost(totalBytes)
 
         val entity = UploadTaskEntity(
             taskId = taskId,
@@ -323,9 +348,12 @@ class UploadController(
             versionName = "1.0",
             versionCode = 1L,
             totalBytes = totalBytes.coerceAtLeast(1L),
-            bytesUploaded = carriedCompletedBytes.coerceAtMost(totalBytes),
+            bytesUploaded = initialBytesUploaded,
             status = UploadStatus.QUEUED.name,
             supportsPauseResume = true,
+            manifestId = carriedActiveManifestId,
+            nextChunkIndex = carriedActiveNextChunk,
+            chunkCount = carriedActiveChunkCount,
             formAppName = appNameHint.trim(),
             updatedAtMillis = System.currentTimeMillis(),
             taskType = UploadTaskType.SCREENSHOTS.name,

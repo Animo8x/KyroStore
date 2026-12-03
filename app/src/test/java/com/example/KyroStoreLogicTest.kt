@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.data.repository.PublisherRepository
 import com.example.system.ApkInspector
+import com.example.system.KyroCloudUrls
 import com.example.util.FormatUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,5 +48,24 @@ class KyroStoreLogicTest {
         assertEquals("1.0 KB", FormatUtils.formatBytes(1024L))
         assertEquals("1.0 MB", FormatUtils.formatBytes(1024L * 1024L))
         assertEquals("1m 5s", FormatUtils.formatEta(65L))
+    }
+
+    @Test
+    fun mediaChunkSizing_compliesWithFirestoreRulesAcrossSizes() {
+        val sizes = listOf(100L, 4_096L, 25_000L, 120_000L, 650_000L, 5_000_000L)
+        for (total in sizes) {
+            val chunkSize = PublisherRepository.mediaChunkSizeFor(total)
+            val chunkCount = ((total + chunkSize - 1) / chunkSize).toInt()
+            assertTrue("chunkSize out of bounds for $total: $chunkSize", chunkSize in 1024..524288)
+            assertTrue("chunkCount out of bounds for $total: $chunkCount", chunkCount in 1..120)
+        }
+    }
+
+    @Test
+    fun chunkedMediaUrl_roundTripsManifestId() {
+        val url = KyroCloudUrls.chunkedMediaUrl("a_12345abc")
+        assertEquals("https://kyrostore.firestore.media/cm_a_12345abc", url)
+        assertEquals("a_12345abc", KyroCloudUrls.extractChunkedMediaManifestId("cm_a_12345abc"))
+        assertEquals(null, KyroCloudUrls.extractChunkedMediaManifestId("m_legacy999"))
     }
 }
