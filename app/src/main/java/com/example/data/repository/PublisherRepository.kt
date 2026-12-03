@@ -372,6 +372,15 @@ class PublisherRepository(
         }
     }
 
+    suspend fun deleteMediaIfOwned(mediaUrl: String) {
+        val clean = ApkInspector.normalizeHttpsUrl(mediaUrl)
+        val uri = runCatching { android.net.Uri.parse(clean) }.getOrNull() ?: return
+        val mediaId = KyroCloudUrls.extractMediaId(uri) ?: return
+        runCatching {
+            db.collection("app_media").document(mediaId).delete().await()
+        }
+    }
+
     private fun probeAvailableStorageBucket(idToken: String): String? {
         resolvedStorageBucket?.let { return it }
         if (storageBucketMissing) return null
@@ -600,16 +609,110 @@ class PublisherRepository(
         }
     }
 
+    /**
+     * Resumable & retry-resilient background image uploader for app icons and screenshots.
+     * Supports Pause/Resume interruption and weak-network automatic retries.
+     */
+    suspend fun uploadMediaResumable(
+        file: File,
+        objectPath: String,
+        mimeType: String,
+        isPaused: () -> Boolean = { false },
+        isCancelled: () -> Boolean = { false },
+        onProgress: (bytesSent: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val uid = requireUserId()
+            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                return@withContext Result.failure(
+                    StorageUploadException(0, "Local prepared media file is missing or empty")
+                )
+            }
+            if (isCancelled()) throw CancellationException("Cancelled by user")
+            if (isPaused()) throw UploadPausedException()
+
+            val totalBytes = file.length()
+            onProgress(0L, totalBytes)
+
+            val idToken = auth.currentUser?.getIdToken(false)?.await()?.token
+                ?: return@withContext Result.failure(StorageUploadException(401, "Missing auth token"))
+
+            val activeBucket = probeAvailableStorageBucket(idToken)
+            if (activeBucket != null) {
+                val attempt = executeStreamingUpload(
+                    file = file,
+                    bucket = activeBucket,
+                    objectPath = objectPath,
+                    mimeType = mimeType,
+                    idToken = idToken,
+                    onProgress = { sent, total ->
+                        if (isCancelled()) throw CancellationException("Cancelled by user")
+                        if (isPaused()) throw UploadPausedException()
+                        onProgress(sent, total)
+                    }
+                )
+                if (attempt.isSuccess) return@withContext attempt
+
+                val failure = attempt.exceptionOrNull()
+                if (failure is StorageUploadException && failure.httpCode == 401) {
+                    val refreshed = auth.currentUser?.getIdToken(true)?.await()?.token
+                    if (!refreshed.isNullOrBlank()) {
+                        val retry = executeStreamingUpload(
+                            file = file,
+                            bucket = activeBucket,
+                            objectPath = objectPath,
+                            mimeType = mimeType,
+                            idToken = refreshed,
+                            onProgress = { sent, total ->
+                                if (isCancelled()) throw CancellationException("Cancelled by user")
+                                if (isPaused()) throw UploadPausedException()
+                                onProgress(sent, total)
+                            }
+                        )
+                        if (retry.isSuccess) return@withContext retry
+                    }
+                }
+                if (failure is StorageUploadException && failure.httpCode != 404 && failure.httpCode != 403) {
+                    return@withContext Result.failure(failure)
+                }
+                storageBucketMissing = true
+                resolvedStorageBucket = null
+            }
+
+            uploadImageToFirestoreMedia(
+                uid = uid,
+                file = file,
+                mimeType = mimeType,
+                isPaused = isPaused,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )
+        } catch (p: UploadPausedException) {
+            throw p
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            Result.failure(
+                StorageUploadException(0, t.localizedMessage ?: t::class.java.simpleName)
+            )
+        }
+    }
+
     private suspend fun uploadImageToFirestoreMedia(
         uid: String,
         file: File,
         mimeType: String,
+        isPaused: () -> Boolean = { false },
+        isCancelled: () -> Boolean = { false },
         onProgress: (Long, Long) -> Unit
     ): Result<String> {
         val total = file.length()
         if (total > 750_000L) {
             return Result.failure(StorageUploadException(413, "Image exceeds 750 KB limit"))
         }
+        if (isCancelled()) throw CancellationException("Cancelled by user")
+        if (isPaused()) throw UploadPausedException()
+
         onProgress((total / 3L).coerceAtLeast(1L), total)
         val bytes = file.readBytes()
         val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -618,6 +721,7 @@ class PublisherRepository(
             "image/png", "image/jpeg", "image/webp" -> mimeType
             else -> "image/jpeg"
         }
+        val mediaRef = db.collection("app_media").document(mediaId)
         val payload = mapOf(
             "ownerId" to uid,
             "mimeType" to safeMime,
@@ -625,9 +729,64 @@ class PublisherRepository(
             "dataBase64" to encoded,
             "createdAt" to FieldValue.serverTimestamp()
         )
-        db.collection("app_media").document(mediaId).set(payload).await()
-        onProgress(total, total)
-        return Result.success(KyroCloudUrls.mediaUrl(mediaId))
+
+        var attempt = 0
+        var lastErr: Throwable? = null
+        while (attempt < 5) {
+            if (isCancelled()) throw CancellationException("Cancelled by user")
+            if (isPaused()) throw UploadPausedException()
+            try {
+                val alreadyExists = if (attempt > 0) {
+                    runCatching { mediaRef.get().await().exists() }.getOrDefault(false)
+                } else {
+                    false
+                }
+                if (!alreadyExists) {
+                    mediaRef.set(payload).await()
+                }
+                if (isCancelled()) {
+                    runCatching { mediaRef.delete().await() }
+                    throw CancellationException("Cancelled by user")
+                }
+                if (isPaused()) {
+                    runCatching { mediaRef.delete().await() }
+                    throw UploadPausedException()
+                }
+                onProgress(total, total)
+                return Result.success(KyroCloudUrls.mediaUrl(mediaId))
+            } catch (t: Throwable) {
+                if (t is UploadPausedException || t is CancellationException) throw t
+                if (t is FirebaseFirestoreException &&
+                    t.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    val existsNow = runCatching { mediaRef.get().await().exists() }.getOrDefault(false)
+                    if (existsNow) {
+                        onProgress(total, total)
+                        return Result.success(KyroCloudUrls.mediaUrl(mediaId))
+                    }
+                    return Result.failure(StorageUploadException(403, t.localizedMessage ?: "Permission denied"))
+                }
+                lastErr = t
+                attempt++
+                if (attempt < 5) {
+                    val waitMs = 1500L * attempt
+                    var waited = 0L
+                    while (waited < waitMs) {
+                        if (isCancelled()) throw CancellationException("Cancelled by user")
+                        if (isPaused()) throw UploadPausedException()
+                        kotlinx.coroutines.delay(250L)
+                        waited += 250L
+                    }
+                }
+            }
+        }
+        val ffe = lastErr?.let { err ->
+            generateSequence(err) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+        }
+        val code = if (ffe?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) 403 else 0
+        return Result.failure(
+            StorageUploadException(code, lastErr?.localizedMessage ?: "Failed to upload image")
+        )
     }
 
     private suspend fun uploadApkChunksToFirestore(

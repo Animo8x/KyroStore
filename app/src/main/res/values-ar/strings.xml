@@ -135,6 +135,15 @@
     <string name="upload_pause_unsupported_note">هذا الخادم لا يدعم الإيقاف المؤقت؛ إعادة المحاولة ستبدأ من 0%.</string>
     <string name="pub_section_bg_uploads">عمليات الرفع في الخلفية</string>
     <string name="pub_action_continue_publish">متابعة النشر</string>
+    <string name="upload_type_apk">حزمة APK</string>
+    <string name="upload_type_icon">أيقونة التطبيق</string>
+    <string name="upload_type_screenshots">لقطات الشاشة (%1$d/%2$d)</string>
+    <string name="notif_uploading_icon_title">جارٍ رفع أيقونة التطبيق: %1$s</string>
+    <string name="notif_uploading_screenshots_title">جارٍ رفع لقطات الشاشة (%1$d/%2$d)</string>
+    <string name="notif_upload_icon_completed_title">تم رفع أيقونة التطبيق</string>
+    <string name="notif_upload_screenshots_completed_title">تم رفع لقطات الشاشة (%1$d)</string>
+    <string name="upload_icon_done">تم رفع الأيقونة وتعبئة رابطها تلقائيًا.</string>
+    <string name="upload_screenshots_done">تم رفع %1$d لقطة شاشة وإضافتها تلقائيًا.</string>
 
     <!-- Downloads Screen -->
     <string name="downloads_title">التنزيلات</string>
@@ -236,7 +245,7 @@
     <string name="form_submit_save">حفظ التعديلات</string>
     <string name="form_submit_publish_bg">نشر وإكمال الرفع في الخلفية</string>
     <string name="form_submit_update_bg">تحديث وإكمال الرفع في الخلفية</string>
-    <string name="form_bg_publish_queued">تمت جدولة النشر! سيكتمل رفع ملف APK في الخلفية وينشر تلقائيًا، ويمكنك الخروج من المتجر الآن.</string>
+    <string name="form_bg_publish_queued">تمت جدولة النشر! سيكتمل رفع الملفات المختارة في الخلفية ويُنشر التطبيق تلقائيًا حتى لو خرجت من المتجر.</string>
     <string name="form_validation_https">يجب أن تبدأ جميع روابط الأيقونة والصور وملف APK بـ https://</string>
     <string name="form_validation_icon_url">رابط أيقونة التطبيق غير صالح؛ يجب أن يبدأ بـ https:// أو اختر صورة للأيقونة من الأعلى.</string>
     <string name="form_validation_screenshots_url">رابط لقطة الشاشة رقم %1$d غير صالح؛ يجب أن يبدأ بـ https:// وبدون مسافات.</string>

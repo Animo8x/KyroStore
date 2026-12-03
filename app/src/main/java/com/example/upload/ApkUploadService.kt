@@ -16,8 +16,9 @@ import com.example.KyroStoreApp
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.UploadDao
-import com.example.data.local.UploadTaskEntity
 import com.example.data.local.UploadStatus
+import com.example.data.local.UploadTaskEntity
+import com.example.data.local.UploadTaskType
 import com.example.data.model.AgeRating
 import com.example.data.model.AppCategory
 import com.example.data.repository.PublisherRepository
@@ -47,6 +48,9 @@ class ApkUploadService : Service() {
     private val pauseFlags = ConcurrentHashMap<String, Boolean>()
     private val cancelFlags = ConcurrentHashMap<String, Boolean>()
     private val dbMutexes = ConcurrentHashMap<String, Mutex>()
+
+    @Volatile
+    private var currentForegroundNotifId: Int? = null
 
     private fun mutexFor(taskId: String): Mutex = dbMutexes.getOrPut(taskId) { Mutex() }
 
@@ -92,6 +96,14 @@ class ApkUploadService : Service() {
                 serviceScope.launch {
                     mutexFor(taskId).withLock {
                         val existing = uploadDao.getById(taskId) ?: return@withLock
+                        if (existing.statusEnum() in setOf(
+                                UploadStatus.COMPLETED,
+                                UploadStatus.PUBLISHED,
+                                UploadStatus.PUBLISHING
+                            )
+                        ) {
+                            return@withLock
+                        }
                         val paused = existing.copy(
                             status = UploadStatus.PAUSED.name,
                             speedBytesPerSec = 0L,
@@ -99,6 +111,7 @@ class ApkUploadService : Service() {
                             updatedAtMillis = System.currentTimeMillis()
                         )
                         uploadDao.upsert(paused)
+                        transferForegroundIfNeeded(taskId)
                         showPausedNotification(paused)
                     }
                     stopForegroundIfIdle()
@@ -110,6 +123,7 @@ class ApkUploadService : Service() {
                 activeJobs[taskId]?.cancel()
                 serviceScope.launch {
                     mutexFor(taskId).withLock {
+                        transferForegroundIfNeeded(taskId)
                         cleanupCancelledTask(taskId)
                     }
                     stopForegroundIfIdle()
@@ -133,172 +147,44 @@ class ApkUploadService : Service() {
             var currentTask: UploadTaskEntity = initialTask
 
             try {
-                // Ensure staged APK lives in durable filesDir (not evictable cacheDir)
-                val stagedApkFile = ensureStagedInFilesDir(currentTask)
-                if (stagedApkFile != null && stagedApkFile.absolutePath != currentTask.localFilePath) {
-                    currentTask = currentTask.copy(
-                        localFilePath = stagedApkFile.absolutePath,
-                        updatedAtMillis = System.currentTimeMillis()
-                    )
-                    uploadDao.upsert(currentTask)
-                }
-
-                // Step 1: Upload APK if not already uploaded
-                var uploadedUrl = currentTask.uploadedApkUrl
-                if (!ApkInspector.isValidHttpsUrl(uploadedUrl)) {
-                    val localFile = File(currentTask.localFilePath)
-                    if (!localFile.exists() || localFile.length() <= 0L) {
-                        val failed = currentTask.copy(
-                            status = UploadStatus.FAILED.name,
-                            errorHttpCode = 0,
-                            errorMessage = "Staged APK file no longer exists on device",
-                            updatedAtMillis = System.currentTimeMillis()
-                        )
-                        uploadDao.upsert(failed)
-                        showFailedNotification(failed)
-                        return@launch
-                    }
-
-                    currentTask = currentTask.copy(
-                        status = UploadStatus.UPLOADING.name,
-                        errorHttpCode = null,
-                        errorMessage = "",
-                        totalBytes = localFile.length(),
-                        updatedAtMillis = System.currentTimeMillis()
-                    )
-                    uploadDao.upsert(currentTask)
-                    notificationManager.notify(notifIdFor(taskId), buildProgressNotification(currentTask))
-
-                    val stamp = System.currentTimeMillis()
-                    val safePkg = currentTask.packageName.ifBlank { "app_$stamp" }
-                    val objectPath =
-                        "publishers/${currentTask.publisherId}/$safePkg/${currentTask.versionCode}_$stamp.apk"
-
-                    var lastReportTime = System.currentTimeMillis()
-                    var lastReportBytes = currentTask.bytesUploaded
-                    var lastReportedChunk = currentTask.nextChunkIndex
-
-                    val uploadResult = publisherRepository.uploadApkResumable(
-                        file = localFile,
-                        objectPath = objectPath,
-                        sha256 = currentTask.sha256,
-                        existingManifestId = currentTask.manifestId,
-                        startChunkIndex = currentTask.nextChunkIndex,
-                        isPaused = { pauseFlags[taskId] == true },
-                        isCancelled = { cancelFlags[taskId] == true },
-                        onModeResolved = { supportsPause, manifestId, chunkCount ->
-                            serviceScope.launch {
-                                mutexFor(taskId).withLock {
-                                    val latest = uploadDao.getById(taskId) ?: initialTask
-                                    val updated = latest.copy(
-                                        supportsPauseResume = supportsPause,
-                                        manifestId = manifestId.ifBlank { latest.manifestId },
-                                        chunkCount = chunkCount.coerceAtLeast(latest.chunkCount),
-                                        updatedAtMillis = System.currentTimeMillis()
-                                    )
-                                    uploadDao.upsert(updated)
-                                }
-                            }
-                        },
-                        onProgress = { sent, total, completedChunks ->
-                            val now = System.currentTimeMillis()
-                            val elapsedMs = now - lastReportTime
-                            val chunkAdvanced = completedChunks > lastReportedChunk
-                            if (chunkAdvanced || elapsedMs >= 350L || sent >= total) {
-                                val safeTotal = total.coerceAtLeast(sent).coerceAtLeast(1L)
-                                val deltaBytes = (sent - lastReportBytes).coerceAtLeast(0L)
-                                val speedBps = if (elapsedMs > 0L) (deltaBytes * 1000L) / elapsedMs else 0L
-                                val remaining = (safeTotal - sent).coerceAtLeast(0L)
-                                val etaSec = if (speedBps > 0L && remaining > 0L) remaining / speedBps else -1L
-
-                                // Read latest DB row to preserve any queued auto-publish fields added while uploading
-                                serviceScope.launch {
-                                    mutexFor(taskId).withLock {
-                                        val latest = uploadDao.getById(taskId) ?: return@withLock
-                                        if (latest.statusEnum() == UploadStatus.PAUSED || cancelFlags[taskId] == true) {
-                                            return@withLock
-                                        }
-                                        val updated = latest.copy(
-                                            bytesUploaded = sent.coerceAtMost(safeTotal),
-                                            totalBytes = safeTotal,
-                                            speedBytesPerSec = speedBps,
-                                            etaSeconds = etaSec,
-                                            nextChunkIndex = completedChunks.coerceAtLeast(latest.nextChunkIndex),
-                                            status = UploadStatus.UPLOADING.name,
-                                            updatedAtMillis = now
-                                        )
-                                        uploadDao.upsert(updated)
-                                        notificationManager.notify(
-                                            notifIdFor(taskId),
-                                            buildProgressNotification(updated)
-                                        )
-                                    }
-                                }
-
-                                lastReportTime = now
-                                lastReportBytes = sent
-                                lastReportedChunk = completedChunks
-                            }
-                        }
-                    )
-
-                    uploadedUrl = uploadResult.getOrElse { err ->
-                        mutexFor(taskId).withLock {
-                            val latest = uploadDao.getById(taskId) ?: initialTask
-                            val storageEx = err as? StorageUploadException
-                            val isOfflinePause = latest.supportsPauseResume &&
-                                !appContainer.connectivityObserver.isOnlineNow()
-                            val failedOrPaused = latest.copy(
-                                status = if (isOfflinePause) UploadStatus.PAUSED.name else UploadStatus.FAILED.name,
-                                speedBytesPerSec = 0L,
-                                etaSeconds = -1L,
-                                errorHttpCode = if (isOfflinePause) null else storageEx?.httpCode,
-                                errorMessage = if (isOfflinePause) "" else (storageEx?.message ?: err.localizedMessage ?: "Upload failed"),
+                when (initialTask.taskTypeEnum()) {
+                    UploadTaskType.APK -> {
+                        val finishedTask = runApkUploadStep(initialTask) ?: return@launch
+                        currentTask = finishedTask
+                        val latest = uploadDao.getById(taskId) ?: finishedTask
+                        if (!latest.autoPublishRequested) {
+                            val completed = latest.copy(
+                                status = UploadStatus.COMPLETED.name,
+                                errorHttpCode = null,
+                                errorMessage = "",
                                 updatedAtMillis = System.currentTimeMillis()
                             )
-                            uploadDao.upsert(failedOrPaused)
-                            if (isOfflinePause) {
-                                showPausedNotification(failedOrPaused)
-                            } else {
-                                showFailedNotification(failedOrPaused)
-                            }
+                            uploadDao.upsert(completed)
+                            transferForegroundIfNeeded(taskId)
+                            showCompletedNotification(completed)
+                            return@launch
                         }
-                        return@launch
+                        executeAutoPublish(latest)
                     }
-
-                    // APK bytes finished uploading -> remove local staged APK file & persist uploadedApkUrl
-                    runCatching { localFile.delete() }
-                    mutexFor(taskId).withLock {
-                        val latestAfterUpload = uploadDao.getById(taskId) ?: initialTask
-                        currentTask = latestAfterUpload.copy(
-                            uploadedApkUrl = uploadedUrl,
-                            bytesUploaded = latestAfterUpload.totalBytes,
-                            speedBytesPerSec = 0L,
-                            etaSeconds = 0L,
-                            nextChunkIndex = latestAfterUpload.chunkCount,
-                            updatedAtMillis = System.currentTimeMillis()
-                        )
-                        uploadDao.upsert(currentTask)
+                    UploadTaskType.ICON, UploadTaskType.SCREENSHOTS -> {
+                        val finishedTask = runMediaUploadStep(initialTask) ?: return@launch
+                        currentTask = finishedTask
+                        val latest = uploadDao.getById(taskId) ?: finishedTask
+                        if (!latest.autoPublishRequested) {
+                            val completed = latest.copy(
+                                status = UploadStatus.COMPLETED.name,
+                                errorHttpCode = null,
+                                errorMessage = "",
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                            uploadDao.upsert(completed)
+                            transferForegroundIfNeeded(taskId)
+                            showCompletedNotification(completed)
+                            return@launch
+                        }
+                        executeAutoPublish(latest)
                     }
                 }
-
-                // Re-read latest row to check whether user tapped Publish/Update while APK was uploading
-                val latest = uploadDao.getById(taskId) ?: currentTask
-                if (!latest.autoPublishRequested) {
-                    val completed = latest.copy(
-                        uploadedApkUrl = uploadedUrl,
-                        status = UploadStatus.COMPLETED.name,
-                        errorHttpCode = null,
-                        errorMessage = "",
-                        updatedAtMillis = System.currentTimeMillis()
-                    )
-                    uploadDao.upsert(completed)
-                    showCompletedNotification(completed)
-                    return@launch
-                }
-
-                // Step 2: Background auto-publish (finish any pending icon/screenshots then write Firestore app doc)
-                executeAutoPublish(latest.copy(uploadedApkUrl = uploadedUrl))
             } catch (_: PublisherRepository.UploadPausedException) {
                 mutexFor(taskId).withLock {
                     val latest = uploadDao.getById(taskId) ?: currentTask
@@ -309,11 +195,13 @@ class ApkUploadService : Service() {
                         updatedAtMillis = System.currentTimeMillis()
                     )
                     uploadDao.upsert(paused)
+                    transferForegroundIfNeeded(taskId)
                     showPausedNotification(paused)
                 }
             } catch (_: CancellationException) {
                 withContext(NonCancellable) {
                     mutexFor(taskId).withLock {
+                        transferForegroundIfNeeded(taskId)
                         if (cancelFlags[taskId] == true) {
                             cleanupCancelledTask(taskId)
                         } else if (pauseFlags[taskId] == true) {
@@ -344,6 +232,7 @@ class ApkUploadService : Service() {
                         updatedAtMillis = System.currentTimeMillis()
                     )
                     uploadDao.upsert(updated)
+                    transferForegroundIfNeeded(taskId)
                     if (isOfflinePause) {
                         showPausedNotification(updated)
                     } else {
@@ -361,6 +250,356 @@ class ApkUploadService : Service() {
         activeJobs[taskId] = job
     }
 
+    private suspend fun runApkUploadStep(initialTask: UploadTaskEntity): UploadTaskEntity? {
+        val taskId = initialTask.taskId
+        var currentTask = initialTask
+
+        val stagedApkFile = ensureStagedInFilesDir(currentTask)
+        if (stagedApkFile != null && stagedApkFile.absolutePath != currentTask.localFilePath) {
+            currentTask = currentTask.copy(
+                localFilePath = stagedApkFile.absolutePath,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            uploadDao.upsert(currentTask)
+        }
+
+        if (ApkInspector.isValidHttpsUrl(currentTask.uploadedApkUrl)) {
+            return currentTask
+        }
+
+        val localFile = File(currentTask.localFilePath)
+        if (!localFile.exists() || localFile.length() <= 0L) {
+            val failed = currentTask.copy(
+                status = UploadStatus.FAILED.name,
+                errorHttpCode = 0,
+                errorMessage = "Staged APK file no longer exists on device",
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            uploadDao.upsert(failed)
+            transferForegroundIfNeeded(taskId)
+            showFailedNotification(failed)
+            return null
+        }
+
+        currentTask = currentTask.copy(
+            status = UploadStatus.UPLOADING.name,
+            errorHttpCode = null,
+            errorMessage = "",
+            totalBytes = localFile.length(),
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        uploadDao.upsert(currentTask)
+        notificationManager.notify(notifIdFor(taskId), buildProgressNotification(currentTask))
+
+        val stamp = System.currentTimeMillis()
+        val safePkg = currentTask.packageName.ifBlank { "app_$stamp" }
+        val objectPath =
+            "publishers/${currentTask.publisherId}/$safePkg/${currentTask.versionCode}_$stamp.apk"
+
+        var lastReportTime = System.currentTimeMillis()
+        var lastReportBytes = currentTask.bytesUploaded
+        var lastReportedChunk = currentTask.nextChunkIndex
+
+        val uploadResult = publisherRepository.uploadApkResumable(
+            file = localFile,
+            objectPath = objectPath,
+            sha256 = currentTask.sha256,
+            existingManifestId = currentTask.manifestId,
+            startChunkIndex = currentTask.nextChunkIndex,
+            isPaused = { pauseFlags[taskId] == true },
+            isCancelled = { cancelFlags[taskId] == true },
+            onModeResolved = { supportsPause, manifestId, chunkCount ->
+                serviceScope.launch {
+                    mutexFor(taskId).withLock {
+                        val latest = uploadDao.getById(taskId) ?: initialTask
+                        val updated = latest.copy(
+                            supportsPauseResume = supportsPause,
+                            manifestId = manifestId.ifBlank { latest.manifestId },
+                            chunkCount = chunkCount.coerceAtLeast(latest.chunkCount),
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                        uploadDao.upsert(updated)
+                    }
+                }
+            },
+            onProgress = { sent, total, completedChunks ->
+                val now = System.currentTimeMillis()
+                val elapsedMs = now - lastReportTime
+                val chunkAdvanced = completedChunks > lastReportedChunk
+                if (chunkAdvanced || elapsedMs >= 350L || sent >= total) {
+                    val safeTotal = total.coerceAtLeast(sent).coerceAtLeast(1L)
+                    val deltaBytes = (sent - lastReportBytes).coerceAtLeast(0L)
+                    val speedBps = if (elapsedMs > 0L) (deltaBytes * 1000L) / elapsedMs else 0L
+                    val remaining = (safeTotal - sent).coerceAtLeast(0L)
+                    val etaSec = if (speedBps > 0L && remaining > 0L) remaining / speedBps else -1L
+
+                    serviceScope.launch {
+                        mutexFor(taskId).withLock {
+                            val latest = uploadDao.getById(taskId) ?: return@withLock
+                            if (latest.statusEnum() == UploadStatus.PAUSED || cancelFlags[taskId] == true) {
+                                return@withLock
+                            }
+                            val updated = latest.copy(
+                                bytesUploaded = sent.coerceAtMost(safeTotal),
+                                totalBytes = safeTotal,
+                                speedBytesPerSec = speedBps,
+                                etaSeconds = etaSec,
+                                nextChunkIndex = completedChunks.coerceAtLeast(latest.nextChunkIndex),
+                                status = UploadStatus.UPLOADING.name,
+                                updatedAtMillis = now
+                            )
+                            uploadDao.upsert(updated)
+                            notificationManager.notify(
+                                notifIdFor(taskId),
+                                buildProgressNotification(updated)
+                            )
+                        }
+                    }
+
+                    lastReportTime = now
+                    lastReportBytes = sent
+                    lastReportedChunk = completedChunks
+                }
+            }
+        )
+
+        val uploadedUrl = uploadResult.getOrElse { err ->
+            mutexFor(taskId).withLock {
+                val latest = uploadDao.getById(taskId) ?: initialTask
+                val storageEx = err as? StorageUploadException
+                val isOfflinePause = latest.supportsPauseResume &&
+                    !appContainer.connectivityObserver.isOnlineNow()
+                val failedOrPaused = latest.copy(
+                    status = if (isOfflinePause) UploadStatus.PAUSED.name else UploadStatus.FAILED.name,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    errorHttpCode = if (isOfflinePause) null else storageEx?.httpCode,
+                    errorMessage = if (isOfflinePause) "" else (storageEx?.message ?: err.localizedMessage ?: "Upload failed"),
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                uploadDao.upsert(failedOrPaused)
+                transferForegroundIfNeeded(taskId)
+                if (isOfflinePause) {
+                    showPausedNotification(failedOrPaused)
+                } else {
+                    showFailedNotification(failedOrPaused)
+                }
+            }
+            return null
+        }
+
+        runCatching { localFile.delete() }
+        return mutexFor(taskId).withLock {
+            val latestAfterUpload = uploadDao.getById(taskId) ?: initialTask
+            val done = latestAfterUpload.copy(
+                uploadedApkUrl = uploadedUrl,
+                bytesUploaded = latestAfterUpload.totalBytes,
+                speedBytesPerSec = 0L,
+                etaSeconds = 0L,
+                nextChunkIndex = latestAfterUpload.chunkCount,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            uploadDao.upsert(done)
+            done
+        }
+    }
+
+    private suspend fun runMediaUploadStep(initialTask: UploadTaskEntity): UploadTaskEntity? {
+        val taskId = initialTask.taskId
+        val entries = StagedMediaEntry.parseAll(initialTask.mediaItemsSerialized)
+        if (entries.isEmpty()) {
+            val existingDoneUrls = initialTask.completedUrlsSerialized.lines()
+                .map { it.trim() }
+                .filter { ApkInspector.isValidHttpsUrl(it) }
+            if (existingDoneUrls.isNotEmpty()) {
+                return initialTask
+            }
+            val failed = initialTask.copy(
+                status = UploadStatus.FAILED.name,
+                errorHttpCode = 0,
+                errorMessage = "No staged images found to upload",
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            uploadDao.upsert(failed)
+            transferForegroundIfNeeded(taskId)
+            showFailedNotification(failed)
+            return null
+        }
+
+        val totalItems = entries.size.coerceAtLeast(1)
+        val totalBytes = entries.sumOf { it.sizeBytes }.coerceAtLeast(initialTask.totalBytes).coerceAtLeast(1L)
+        val completedUrls = initialTask.completedUrlsSerialized.lines()
+            .map { ApkInspector.normalizeHttpsUrl(it) }
+            .filter { ApkInspector.isValidHttpsUrl(it) }
+            .toMutableList()
+        var startIdx = initialTask.completedItemsCount.coerceIn(0, totalItems)
+        var completedBytesBeforeCurrent = entries.take(startIdx).sumOf { it.sizeBytes }
+
+        var working = initialTask.copy(
+            status = UploadStatus.UPLOADING.name,
+            supportsPauseResume = true,
+            totalBytes = totalBytes,
+            bytesUploaded = completedBytesBeforeCurrent.coerceAtMost(totalBytes),
+            totalItemsCount = totalItems,
+            completedItemsCount = startIdx,
+            errorHttpCode = null,
+            errorMessage = "",
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        uploadDao.upsert(working)
+        notificationManager.notify(notifIdFor(taskId), buildProgressNotification(working))
+
+        val stamp = System.currentTimeMillis()
+        val safePkg = working.packageName.ifBlank { "app_$stamp" }
+
+        for (idx in startIdx until totalItems) {
+            if (cancelFlags[taskId] == true) throw CancellationException("Cancelled by user")
+            if (pauseFlags[taskId] == true) throw PublisherRepository.UploadPausedException()
+
+            val entry = entries[idx]
+            if (entry.filePath.startsWith("__done__")) {
+                startIdx = idx + 1
+                continue
+            }
+
+            val file = File(entry.filePath)
+            if (!file.exists() || file.length() <= 0L) {
+                // Skip if missing only if we already have URL recorded at this index, otherwise fail cleanly
+                val failed = working.copy(
+                    status = UploadStatus.FAILED.name,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    errorHttpCode = 0,
+                    errorMessage = "Staged image file is missing on device (${entry.displayName})",
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                uploadDao.upsert(failed)
+                transferForegroundIfNeeded(taskId)
+                showFailedNotification(failed)
+                return null
+            }
+
+            var lastReportTime = System.currentTimeMillis()
+            var lastSentForFile = 0L
+
+            val objectPath = if (working.taskTypeEnum() == UploadTaskType.ICON) {
+                "publishers/${working.publisherId}/$safePkg/icon_$stamp.png"
+            } else {
+                "publishers/${working.publisherId}/$safePkg/screen_${idx}_$stamp.jpg"
+            }
+
+            val res = publisherRepository.uploadMediaResumable(
+                file = file,
+                objectPath = objectPath,
+                mimeType = entry.mimeType,
+                isPaused = { pauseFlags[taskId] == true },
+                isCancelled = { cancelFlags[taskId] == true },
+                onProgress = { sent, fileTotal ->
+                    val now = System.currentTimeMillis()
+                    val elapsedMs = now - lastReportTime
+                    if (elapsedMs >= 300L || sent >= fileTotal) {
+                        val overallSent = (completedBytesBeforeCurrent + sent).coerceAtMost(totalBytes)
+                        val deltaBytes = (sent - lastSentForFile).coerceAtLeast(0L)
+                        val speedBps = if (elapsedMs > 0L) (deltaBytes * 1000L) / elapsedMs else 0L
+                        val remaining = (totalBytes - overallSent).coerceAtLeast(0L)
+                        val etaSec = if (speedBps > 0L && remaining > 0L) remaining / speedBps else -1L
+
+                        serviceScope.launch {
+                            mutexFor(taskId).withLock {
+                                val latest = uploadDao.getById(taskId) ?: return@withLock
+                                if (latest.statusEnum() == UploadStatus.PAUSED || cancelFlags[taskId] == true) {
+                                    return@withLock
+                                }
+                                val updated = latest.copy(
+                                    fileName = entry.displayName,
+                                    bytesUploaded = overallSent,
+                                    totalBytes = totalBytes,
+                                    speedBytesPerSec = speedBps,
+                                    etaSeconds = etaSec,
+                                    completedItemsCount = idx,
+                                    totalItemsCount = totalItems,
+                                    status = UploadStatus.UPLOADING.name,
+                                    updatedAtMillis = now
+                                )
+                                uploadDao.upsert(updated)
+                                notificationManager.notify(
+                                    notifIdFor(taskId),
+                                    buildProgressNotification(updated)
+                                )
+                            }
+                        }
+
+                        lastReportTime = now
+                        lastSentForFile = sent
+                    }
+                }
+            )
+
+            val uploadedUrl = res.getOrElse { err ->
+                mutexFor(taskId).withLock {
+                    val latest = uploadDao.getById(taskId) ?: working
+                    val storageEx = err as? StorageUploadException
+                    val isOfflinePause = !appContainer.connectivityObserver.isOnlineNow()
+                    val failedOrPaused = latest.copy(
+                        status = if (isOfflinePause) UploadStatus.PAUSED.name else UploadStatus.FAILED.name,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = -1L,
+                        errorHttpCode = if (isOfflinePause) null else storageEx?.httpCode,
+                        errorMessage = if (isOfflinePause) "" else (storageEx?.message ?: err.localizedMessage ?: "Image upload failed"),
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                    uploadDao.upsert(failedOrPaused)
+                    transferForegroundIfNeeded(taskId)
+                    if (isOfflinePause) {
+                        showPausedNotification(failedOrPaused)
+                    } else {
+                        showFailedNotification(failedOrPaused)
+                    }
+                }
+                return null
+            }
+
+            // Item succeeded -> delete staged image file and checkpoint URL immediately
+            runCatching { file.delete() }
+            if (!completedUrls.contains(uploadedUrl)) {
+                completedUrls.add(uploadedUrl)
+            }
+            completedBytesBeforeCurrent += entry.sizeBytes
+
+            working = mutexFor(taskId).withLock {
+                val latest = uploadDao.getById(taskId) ?: working
+                val checkpoint = latest.copy(
+                    fileName = entry.displayName,
+                    completedUrlsSerialized = completedUrls.joinToString("\n"),
+                    completedItemsCount = idx + 1,
+                    totalItemsCount = totalItems,
+                    bytesUploaded = completedBytesBeforeCurrent.coerceAtMost(totalBytes),
+                    totalBytes = totalBytes,
+                    speedBytesPerSec = 0L,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                uploadDao.upsert(checkpoint)
+                notificationManager.notify(notifIdFor(taskId), buildProgressNotification(checkpoint))
+                checkpoint
+            }
+        }
+
+        return mutexFor(taskId).withLock {
+            val latest = uploadDao.getById(taskId) ?: working
+            val done = latest.copy(
+                completedUrlsSerialized = completedUrls.joinToString("\n"),
+                completedItemsCount = totalItems,
+                totalItemsCount = totalItems,
+                bytesUploaded = latest.totalBytes,
+                speedBytesPerSec = 0L,
+                etaSeconds = 0L,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            uploadDao.upsert(done)
+            done
+        }
+    }
+
     private suspend fun executeAutoPublish(task: UploadTaskEntity) {
         val publishingTask = task.copy(
             status = UploadStatus.PUBLISHING.name,
@@ -374,12 +613,89 @@ class ApkUploadService : Service() {
         val stamp = System.currentTimeMillis()
         val safePkg = task.packageName.ifBlank { "app_$stamp" }
 
-        // 1) Resolve icon URL (upload pending staged icon if needed)
+        // 1) Resolve APK URL & size (join or finish background APK task if needed)
+        var resolvedApkUrl = ApkInspector.normalizeHttpsUrl(
+            task.uploadedApkUrl.ifBlank { task.formApkUrl }
+        )
+        var resolvedApkSize = if (task.taskTypeEnum() == UploadTaskType.APK && task.totalBytes > 0L) {
+            task.totalBytes
+        } else {
+            task.formApkSizeBytes
+        }
+        var resolvedSha256 = task.sha256
+
+        if (!ApkInspector.isValidHttpsUrl(resolvedApkUrl)) {
+            val apkTask = uploadDao.getLatestByTypeForForm(
+                task.publisherId,
+                task.mode,
+                task.existingAppId,
+                UploadTaskType.APK.name
+            )
+            if (apkTask != null) {
+                activeJobs[apkTask.taskId]?.join()
+                val refreshedApk = uploadDao.getById(apkTask.taskId) ?: apkTask
+                val readyApk = if (ApkInspector.isValidHttpsUrl(refreshedApk.uploadedApkUrl)) {
+                    refreshedApk
+                } else {
+                    runApkUploadStep(refreshedApk)
+                }
+                if (readyApk == null || !ApkInspector.isValidHttpsUrl(readyApk.uploadedApkUrl)) {
+                    markAutoPublishFailed(
+                        publishingTask,
+                        IllegalStateException(
+                            refreshedApk.errorMessage.ifBlank { getString(R.string.form_validation_apk_url) }
+                        )
+                    )
+                    return
+                }
+                resolvedApkUrl = ApkInspector.normalizeHttpsUrl(readyApk.uploadedApkUrl)
+                if (resolvedApkSize <= 0L) resolvedApkSize = readyApk.totalBytes
+                if (resolvedSha256.isBlank()) resolvedSha256 = readyApk.sha256
+            }
+        }
+
+        if (!ApkInspector.isValidHttpsUrl(resolvedApkUrl) || resolvedApkSize <= 0L) {
+            markAutoPublishFailed(
+                publishingTask,
+                IllegalStateException(getString(R.string.form_validation_apk_url))
+            )
+            return
+        }
+
+        // 2) Resolve Icon URL (from form, active/paused ICON background task, or staged pendingIconPath)
         var resolvedIconUrl = ApkInspector.normalizeHttpsUrl(task.formIconUrl)
+        if (!ApkInspector.isValidHttpsUrl(resolvedIconUrl)) {
+            if (task.taskTypeEnum() == UploadTaskType.ICON) {
+                resolvedIconUrl = ApkInspector.normalizeHttpsUrl(
+                    task.completedUrlsSerialized.lines().firstOrNull { it.isNotBlank() }.orEmpty()
+                )
+            } else {
+                val iconTask = uploadDao.getLatestByTypeForForm(
+                    task.publisherId,
+                    task.mode,
+                    task.existingAppId,
+                    UploadTaskType.ICON.name
+                )
+                if (iconTask != null) {
+                    activeJobs[iconTask.taskId]?.join()
+                    val refreshedIcon = uploadDao.getById(iconTask.taskId) ?: iconTask
+                    val existingUrl = refreshedIcon.completedUrlsSerialized.lines()
+                        .firstOrNull { ApkInspector.isValidHttpsUrl(ApkInspector.normalizeHttpsUrl(it)) }
+                    resolvedIconUrl = if (existingUrl != null) {
+                        ApkInspector.normalizeHttpsUrl(existingUrl)
+                    } else {
+                        val completedIcon = runMediaUploadStep(refreshedIcon)
+                        ApkInspector.normalizeHttpsUrl(
+                            completedIcon?.completedUrlsSerialized?.lines()?.firstOrNull().orEmpty()
+                        )
+                    }
+                }
+            }
+        }
         if (!ApkInspector.isValidHttpsUrl(resolvedIconUrl) && task.pendingIconPath.isNotBlank()) {
             val iconFile = File(task.pendingIconPath)
             if (iconFile.exists() && iconFile.length() > 0L) {
-                val iconRes = publisherRepository.uploadFileToFirebaseStorage(
+                val iconRes = publisherRepository.uploadMediaResumable(
                     file = iconFile,
                     objectPath = "publishers/${task.publisherId}/$safePkg/icon_$stamp.png",
                     mimeType = task.pendingIconMime.ifBlank { "image/png" }
@@ -400,11 +716,45 @@ class ApkUploadService : Service() {
             return
         }
 
-        // 2) Resolve screenshots URLs (upload any pending staged screenshots)
+        // 3) Resolve Screenshots URLs (form + SCREENSHOTS background task + pendingScreenshotPaths)
         val finalScreenshots = task.formScreenshotUrlsSerialized.lines()
             .map { ApkInspector.normalizeHttpsUrl(it) }
             .filter { ApkInspector.isValidHttpsUrl(it) }
+            .distinct()
             .toMutableList()
+
+        if (task.taskTypeEnum() == UploadTaskType.SCREENSHOTS) {
+            task.completedUrlsSerialized.lines()
+                .map { ApkInspector.normalizeHttpsUrl(it) }
+                .filter { ApkInspector.isValidHttpsUrl(it) }
+                .forEach { if (!finalScreenshots.contains(it) && finalScreenshots.size < 8) finalScreenshots.add(it) }
+        } else {
+            val shotsTask = uploadDao.getLatestByTypeForForm(
+                task.publisherId,
+                task.mode,
+                task.existingAppId,
+                UploadTaskType.SCREENSHOTS.name
+            )
+            if (shotsTask != null) {
+                activeJobs[shotsTask.taskId]?.join()
+                val refreshedShots = uploadDao.getById(shotsTask.taskId) ?: shotsTask
+                val readyShots = if (refreshedShots.completedItemsCount < refreshedShots.totalItemsCount &&
+                    refreshedShots.statusEnum() != UploadStatus.COMPLETED
+                ) {
+                    runMediaUploadStep(refreshedShots) ?: refreshedShots
+                } else {
+                    refreshedShots
+                }
+                readyShots.completedUrlsSerialized.lines()
+                    .map { ApkInspector.normalizeHttpsUrl(it) }
+                    .filter { ApkInspector.isValidHttpsUrl(it) }
+                    .forEach {
+                        if (!finalScreenshots.contains(it) && finalScreenshots.size < 8) {
+                            finalScreenshots.add(it)
+                        }
+                    }
+            }
+        }
 
         if (task.pendingScreenshotPathsSerialized.isNotBlank()) {
             val entries = task.pendingScreenshotPathsSerialized.lines().filter { it.isNotBlank() }
@@ -413,7 +763,7 @@ class ApkUploadService : Service() {
                 val file = File(parts[0])
                 val mime = parts.getOrElse(1) { "image/jpeg" }
                 if (file.exists() && file.length() > 0L && finalScreenshots.size < 8) {
-                    val shotRes = publisherRepository.uploadFileToFirebaseStorage(
+                    val shotRes = publisherRepository.uploadMediaResumable(
                         file = file,
                         objectPath = "publishers/${task.publisherId}/$safePkg/screen_${idx}_$stamp.jpg",
                         mimeType = mime
@@ -435,7 +785,6 @@ class ApkUploadService : Service() {
         val versionName = task.formVersionName.ifBlank { task.versionName }
         val versionCode = task.formVersionCode.coerceAtLeast(task.versionCode).coerceAtLeast(1L)
         val minSdk = task.formMinSdk.coerceIn(21L, 36L)
-        val normApkUrl = ApkInspector.normalizeHttpsUrl(task.uploadedApkUrl)
 
         val publishedAppIdResult: Result<String> =
             if (task.mode == "UPDATE_VERSION" && task.existingAppId.isNotBlank()) {
@@ -453,9 +802,9 @@ class ApkUploadService : Service() {
                         ageRating = ageRating,
                         iconUrl = resolvedIconUrl,
                         screenshotUrls = finalScreenshots.take(8),
-                        apkUrl = normApkUrl,
-                        apkSizeBytes = task.totalBytes,
-                        apkSha256 = task.sha256,
+                        apkUrl = resolvedApkUrl,
+                        apkSizeBytes = resolvedApkSize,
+                        apkSha256 = resolvedSha256,
                         versionName = versionName,
                         versionCode = versionCode,
                         minSdk = minSdk,
@@ -474,9 +823,9 @@ class ApkUploadService : Service() {
                     ageRating = ageRating,
                     iconUrl = resolvedIconUrl,
                     screenshotUrls = finalScreenshots.take(8),
-                    apkUrl = normApkUrl,
-                    apkSizeBytes = task.totalBytes,
-                    apkSha256 = task.sha256,
+                    apkUrl = resolvedApkUrl,
+                    apkSizeBytes = resolvedApkSize,
+                    apkSha256 = resolvedSha256,
                     versionName = versionName,
                     versionCode = versionCode,
                     minSdk = minSdk
@@ -487,6 +836,14 @@ class ApkUploadService : Service() {
             markAutoPublishFailed(publishingTask, err)
             return
         }
+
+        // Clean up any sibling completed form tasks so dashboard stays tidy
+        uploadDao.getForForm(task.publisherId, task.mode, task.existingAppId)
+            .filter { it.taskId != task.taskId && it.statusEnum() != UploadStatus.PUBLISHED }
+            .forEach { sibling ->
+                notificationManager.cancel(notifIdFor(sibling.taskId))
+                uploadDao.deleteById(sibling.taskId)
+            }
 
         val finished = publishingTask.copy(
             formIconUrl = resolvedIconUrl,
@@ -500,6 +857,7 @@ class ApkUploadService : Service() {
             updatedAtMillis = System.currentTimeMillis()
         )
         uploadDao.upsert(finished)
+        transferForegroundIfNeeded(task.taskId)
         showPublishedNotification(finished)
     }
 
@@ -512,6 +870,7 @@ class ApkUploadService : Service() {
             updatedAtMillis = System.currentTimeMillis()
         )
         uploadDao.upsert(failed)
+        transferForegroundIfNeeded(task.taskId)
         showFailedNotification(failed)
     }
 
@@ -530,11 +889,23 @@ class ApkUploadService : Service() {
                     if (path.isNotBlank()) runCatching { File(path).delete() }
                 }
             }
-            if (existing.manifestId.isNotBlank() && existing.statusEnum() != UploadStatus.PUBLISHED) {
-                publisherRepository.deleteApkManifestIfOwned("https://kyrocloud.invalid/apk/${existing.manifestId}.apk")
+            StagedMediaEntry.parseAll(existing.mediaItemsSerialized).forEach { entry ->
+                if (!entry.filePath.startsWith("__done__")) {
+                    runCatching { File(entry.filePath).delete() }
+                }
             }
-            if (existing.uploadedApkUrl.isNotBlank() && existing.statusEnum() != UploadStatus.PUBLISHED) {
-                publisherRepository.deleteApkManifestIfOwned(existing.uploadedApkUrl)
+            if (existing.taskTypeEnum() == UploadTaskType.APK && existing.statusEnum() != UploadStatus.PUBLISHED) {
+                if (existing.manifestId.isNotBlank()) {
+                    publisherRepository.deleteApkManifestIfOwned("https://kyrocloud.invalid/apk/${existing.manifestId}.apk")
+                }
+                if (existing.uploadedApkUrl.isNotBlank()) {
+                    publisherRepository.deleteApkManifestIfOwned(existing.uploadedApkUrl)
+                }
+            }
+            if (existing.taskTypeEnum() == UploadTaskType.ICON && existing.statusEnum() != UploadStatus.PUBLISHED) {
+                existing.completedUrlsSerialized.lines().filter { it.isNotBlank() }.forEach { url ->
+                    publisherRepository.deleteMediaIfOwned(url)
+                }
             }
             uploadDao.deleteById(taskId)
         }
@@ -558,6 +929,7 @@ class ApkUploadService : Service() {
     }
 
     private fun startForegroundCompat(notifId: Int, notification: Notification) {
+        currentForegroundNotifId = notifId
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
                 this,
@@ -570,12 +942,60 @@ class ApkUploadService : Service() {
         }
     }
 
+    private suspend fun transferForegroundIfNeeded(finishedTaskId: String) {
+        val finishedNotifId = notifIdFor(finishedTaskId)
+        if (currentForegroundNotifId != finishedNotifId) return
+
+        val otherId = activeJobs.entries.firstOrNull { (id, job) ->
+            id != finishedTaskId && job.isActive
+        }?.key
+        if (otherId != null) {
+            val otherTask = uploadDao.getById(otherId)
+            if (otherTask != null) {
+                startForegroundCompat(notifIdFor(otherId), buildProgressNotification(otherTask))
+                return
+            }
+        }
+        currentForegroundNotifId = null
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+    }
+
     private suspend fun stopForegroundIfIdle() {
         val hasRunning = activeJobs.values.any { it.isActive }
         if (!hasRunning && uploadDao.countActive() == 0) {
+            currentForegroundNotifId = null
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
             stopSelf()
         }
+    }
+
+    private fun uploadingTitleFor(task: UploadTaskEntity): String = when (task.taskTypeEnum()) {
+        UploadTaskType.APK -> getString(R.string.notif_uploading_title, task.displayTitle)
+        UploadTaskType.ICON -> getString(
+            R.string.notif_uploading_icon_title,
+            task.formAppName.ifBlank { task.fileName }
+        )
+        UploadTaskType.SCREENSHOTS -> {
+            val total = task.totalItemsCount.coerceAtLeast(1)
+            val currentIdx = (task.completedItemsCount + 1).coerceAtMost(total)
+            getString(R.string.notif_uploading_screenshots_title, currentIdx, total)
+        }
+    }
+
+    private fun pausedTitleFor(task: UploadTaskEntity): String = when (task.taskTypeEnum()) {
+        UploadTaskType.APK -> getString(R.string.notif_upload_paused_title, task.displayTitle)
+        UploadTaskType.ICON -> getString(
+            R.string.notif_upload_paused_title,
+            "${getString(R.string.upload_type_icon)} (${task.fileName})"
+        )
+        UploadTaskType.SCREENSHOTS -> getString(
+            R.string.notif_upload_paused_title,
+            getString(
+                R.string.upload_type_screenshots,
+                task.completedItemsCount,
+                task.totalItemsCount.coerceAtLeast(1)
+            )
+        )
     }
 
     private fun buildPreparingNotification(taskId: String, title: String): Notification {
@@ -618,12 +1038,18 @@ class ApkUploadService : Service() {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(getString(R.string.notif_uploading_title, task.displayTitle))
+            .setContentTitle(uploadingTitleFor(task))
             .setContentText(progressText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, task.progressPercent, task.totalBytes <= 0L)
-            .setContentIntent(createOpenPendingIntent(taskId = task.taskId, openFormMode = task.mode, openPublisherOnly = task.autoPublishRequested || task.mode == "UPDATE_VERSION"))
+            .setContentIntent(
+                createOpenPendingIntent(
+                    taskId = task.taskId,
+                    openFormMode = task.mode,
+                    openPublisherOnly = task.autoPublishRequested || task.mode == "UPDATE_VERSION"
+                )
+            )
 
         if (task.supportsPauseResume) {
             builder.addAction(0, getString(R.string.btn_pause), pauseIntent)
@@ -677,7 +1103,7 @@ class ApkUploadService : Service() {
 
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-            .setContentTitle(getString(R.string.notif_upload_paused_title, task.displayTitle))
+            .setContentTitle(pausedTitleFor(task))
             .setContentText(
                 getString(
                     R.string.download_bytes_progress,
@@ -687,7 +1113,13 @@ class ApkUploadService : Service() {
             )
             .setOngoing(false)
             .setProgress(100, task.progressPercent, false)
-            .setContentIntent(createOpenPendingIntent(taskId = task.taskId, openFormMode = task.mode, openPublisherOnly = task.autoPublishRequested || task.mode == "UPDATE_VERSION"))
+            .setContentIntent(
+                createOpenPendingIntent(
+                    taskId = task.taskId,
+                    openFormMode = task.mode,
+                    openPublisherOnly = task.autoPublishRequested || task.mode == "UPDATE_VERSION"
+                )
+            )
             .addAction(0, getString(R.string.btn_resume), resumePendingIntent)
             .addAction(0, getString(R.string.btn_cancel_download), cancelIntent)
             .build()
@@ -695,9 +1127,17 @@ class ApkUploadService : Service() {
     }
 
     private fun showCompletedNotification(task: UploadTaskEntity) {
+        val title = when (task.taskTypeEnum()) {
+            UploadTaskType.APK -> getString(R.string.notif_upload_completed_title, task.displayTitle)
+            UploadTaskType.ICON -> getString(R.string.notif_upload_icon_completed_title)
+            UploadTaskType.SCREENSHOTS -> getString(
+                R.string.notif_upload_screenshots_completed_title,
+                task.completedItemsCount.coerceAtLeast(1)
+            )
+        }
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
-            .setContentTitle(getString(R.string.notif_upload_completed_title, task.displayTitle))
+            .setContentTitle(title)
             .setContentText(getString(R.string.notif_upload_completed_body))
             .setAutoCancel(true)
             .setOngoing(false)

@@ -71,6 +71,7 @@ import coil.request.ImageRequest
 import com.example.KyroStoreApp
 import com.example.R
 import com.example.data.local.UploadStatus
+import com.example.data.local.UploadTaskType
 import com.example.data.model.AgeRating
 import com.example.data.model.AppCategory
 import com.example.data.model.StoreApp
@@ -83,6 +84,8 @@ import com.example.upload.AutoPublishPayload
 import com.example.util.FormatUtils
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+
+private enum class PendingPickerType { APK, ICON, SCREENSHOTS }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -112,12 +115,20 @@ fun PublishAppFormScreen(
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val isPreparingMedia by viewModel.isPreparingMedia.collectAsStateWithLifecycle()
-    val pendingIcon by viewModel.pendingIcon.collectAsStateWithLifecycle()
-    val pendingScreenshots by viewModel.pendingScreenshots.collectAsStateWithLifecycle()
-    val imageUploadState by viewModel.imageUploadState.collectAsStateWithLifecycle()
     val apkUploadTask by viewModel.observeFormUploadTask(
         mode = mode.name,
-        existingAppId = existingApp?.id.orEmpty()
+        existingAppId = existingApp?.id.orEmpty(),
+        taskType = UploadTaskType.APK
+    ).collectAsStateWithLifecycle(initialValue = null)
+    val iconUploadTask by viewModel.observeFormUploadTask(
+        mode = mode.name,
+        existingAppId = existingApp?.id.orEmpty(),
+        taskType = UploadTaskType.ICON
+    ).collectAsStateWithLifecycle(initialValue = null)
+    val screenshotsUploadTask by viewModel.observeFormUploadTask(
+        mode = mode.name,
+        existingAppId = existingApp?.id.orEmpty(),
+        taskType = UploadTaskType.SCREENSHOTS
     ).collectAsStateWithLifecycle(initialValue = null)
     val errorMsg by viewModel.errorMessage.collectAsStateWithLifecycle()
     val profile = (profileState as? UiState.Success)?.data
@@ -158,32 +169,51 @@ fun PublishAppFormScreen(
     }
     var apkUrl by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.apkUrl ?: "") }
 
-    val uploadedIconUrl by viewModel.uploadedIconUrl.collectAsStateWithLifecycle()
-    val uploadedScreenshotUrls by viewModel.uploadedScreenshotUrls.collectAsStateWithLifecycle()
-
-    LaunchedEffect(uploadedIconUrl) {
-        uploadedIconUrl?.let { url ->
-            iconUrl = url
-            viewModel.consumeUploadedIconUrl()
-        }
-    }
-
-    LaunchedEffect(uploadedScreenshotUrls) {
-        if (uploadedScreenshotUrls.isNotEmpty()) {
-            val current = screenshotsText.lines().map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
-            for (url in uploadedScreenshotUrls) {
-                if (!current.contains(url) && current.size < 8) {
-                    current.add(url)
-                }
-            }
-            screenshotsText = current.joinToString("\n")
-            viewModel.consumeUploadedScreenshotUrls()
-        }
-    }
-
     var apkInspectionSummary by rememberSaveable { mutableStateOf<String?>(null) }
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
-    var showNotifRationale by remember { mutableStateOf(false) }
+    var pendingPickerType by remember { mutableStateOf<PendingPickerType?>(null) }
+
+    // Sync background Icon upload completion into iconUrl automatically
+    LaunchedEffect(
+        iconUploadTask?.taskId,
+        iconUploadTask?.completedUrlsSerialized,
+        iconUploadTask?.status
+    ) {
+        val task = iconUploadTask ?: return@LaunchedEffect
+        val doneUrl = task.completedUrlsSerialized.lines()
+            .map { ApkInspector.normalizeHttpsUrl(it) }
+            .firstOrNull { ApkInspector.isValidHttpsUrl(it) }
+        if (!doneUrl.isNullOrBlank()) {
+            iconUrl = doneUrl
+        }
+    }
+
+    // Sync background Screenshots upload URLs incrementally (survives Pause/Resume and exiting form/store)
+    LaunchedEffect(
+        screenshotsUploadTask?.taskId,
+        screenshotsUploadTask?.completedUrlsSerialized
+    ) {
+        val task = screenshotsUploadTask ?: return@LaunchedEffect
+        val uploadedLines = task.completedUrlsSerialized.lines()
+            .map { ApkInspector.normalizeHttpsUrl(it) }
+            .filter { ApkInspector.isValidHttpsUrl(it) }
+        if (uploadedLines.isNotEmpty()) {
+            val current = screenshotsText.lines()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableList()
+            var changed = false
+            for (url in uploadedLines) {
+                if (!current.contains(url) && current.size < 8) {
+                    current.add(url)
+                    changed = true
+                }
+            }
+            if (changed) {
+                screenshotsText = current.joinToString("\n")
+            }
+        }
+    }
 
     // Restore APK metadata & completed URL if user returned after leaving app/form
     LaunchedEffect(
@@ -280,60 +310,18 @@ fun PublishAppFormScreen(
         }
     }
 
-    fun launchApkPicker() {
-        runCatching {
-            apkPicker.launch(arrayOf("*/*"))
-        }.onFailure { err ->
-            localError = err.localizedMessage ?: invalidApkMsg
-        }
-    }
-
-    val notifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        launchApkPicker()
-    }
-
-    fun triggerPickApk() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                showNotifRationale = true
-                return
-            }
-        }
-        launchApkPicker()
-    }
-
-    if (showNotifRationale) {
-        NotificationPermissionDialog(
-            onConfirm = {
-                showNotifRationale = false
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    launchApkPicker()
-                }
-            },
-            onDismiss = {
-                showNotifRationale = false
-                launchApkPicker()
-            }
-        )
-    }
-
-    // SAF OpenDocument / OpenMultipleDocuments lets users pick images from Downloads, Files, Drive, AND Photos/Gallery
     val iconPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             localError = null
-            viewModel.prepareIconUri(
+            iconUrl = ""
+            viewModel.prepareIconAndStartBackgroundUpload(
                 context = context,
                 uri = uri,
+                modeName = mode.name,
+                existingAppId = existingApp?.id.orEmpty(),
+                appNameHint = appName,
                 packageNameHint = packageName
             ) { err ->
                 localError = err
@@ -346,14 +334,70 @@ fun PublishAppFormScreen(
     ) { uris ->
         if (uris.isNotEmpty()) {
             localError = null
-            viewModel.prepareScreenshotUris(
+            val currentUrlsCount = screenshotsText.lines().count { it.isNotBlank() }
+            viewModel.prepareScreenshotsAndStartBackgroundUpload(
                 context = context,
                 uris = uris.take(8),
+                modeName = mode.name,
+                existingAppId = existingApp?.id.orEmpty(),
+                existingUrlCount = currentUrlsCount,
+                appNameHint = appName,
                 packageNameHint = packageName
             ) { err ->
                 localError = err
             }
         }
+    }
+
+    fun launchPicker(type: PendingPickerType) {
+        runCatching {
+            when (type) {
+                PendingPickerType.APK -> apkPicker.launch(arrayOf("*/*"))
+                PendingPickerType.ICON -> iconPicker.launch(arrayOf("image/*"))
+                PendingPickerType.SCREENSHOTS -> screenshotsPicker.launch(arrayOf("image/*"))
+            }
+        }.onFailure { err ->
+            localError = err.localizedMessage ?: invalidApkMsg
+        }
+    }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        val target = pendingPickerType
+        pendingPickerType = null
+        if (target != null) launchPicker(target)
+    }
+
+    fun triggerPickerWithNotificationCheck(type: PendingPickerType) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                pendingPickerType = type
+                return
+            }
+        }
+        launchPicker(type)
+    }
+
+    pendingPickerType?.let { targetType ->
+        NotificationPermissionDialog(
+            onConfirm = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    pendingPickerType = null
+                    launchPicker(targetType)
+                }
+            },
+            onDismiss = {
+                pendingPickerType = null
+                launchPicker(targetType)
+            }
+        )
     }
 
     val screenTitle = when (mode) {
@@ -399,40 +443,28 @@ fun PublishAppFormScreen(
                 item {
                     PublishMediaCard(
                         apkUploadTask = apkUploadTask,
-                        pendingIcon = pendingIcon,
-                        pendingScreenshots = pendingScreenshots,
+                        iconUploadTask = iconUploadTask,
+                        screenshotsUploadTask = screenshotsUploadTask,
                         isPreparingMedia = isPreparingMedia,
                         isFormBusy = isBusy,
-                        imageUploadState = imageUploadState,
                         apkInspectionSummary = apkInspectionSummary,
-                        onPickApk = { triggerPickApk() },
-                        onPickIcon = {
-                            runCatching {
-                                iconPicker.launch(arrayOf("image/*"))
-                            }.onFailure { err ->
-                                localError = err.localizedMessage
+                        onPickApk = { triggerPickerWithNotificationCheck(PendingPickerType.APK) },
+                        onPickIcon = { triggerPickerWithNotificationCheck(PendingPickerType.ICON) },
+                        onPickScreenshots = { triggerPickerWithNotificationCheck(PendingPickerType.SCREENSHOTS) },
+                        onPauseUpload = { taskId -> viewModel.pauseUpload(taskId) },
+                        onResumeUpload = { taskId, title -> viewModel.resumeUpload(taskId, title) },
+                        onCancelUpload = { taskId ->
+                            val isApkTask = apkUploadTask?.taskId == taskId
+                            val isIconTask = iconUploadTask?.taskId == taskId
+                            viewModel.cancelUpload(taskId)
+                            if (isApkTask) {
+                                apkInspectionSummary = null
+                                apkUrl = existingApp?.apkUrl ?: ""
+                            } else if (isIconTask) {
+                                iconUrl = existingApp?.iconUrl ?: ""
                             }
                         },
-                        onPickScreenshots = {
-                            runCatching {
-                                screenshotsPicker.launch(arrayOf("image/*"))
-                            }.onFailure { err ->
-                                localError = err.localizedMessage
-                            }
-                        },
-                        onPauseApkUpload = { taskId -> viewModel.pauseApkUpload(taskId) },
-                        onResumeApkUpload = { taskId, title -> viewModel.resumeApkUpload(taskId, title) },
-                        onCancelApkUpload = { taskId ->
-                            viewModel.cancelApkUpload(taskId)
-                            apkInspectionSummary = null
-                            apkUrl = existingApp?.apkUrl ?: ""
-                        },
-                        onClearPendingIcon = { viewModel.clearPendingIcon() },
-                        onRemovePendingScreenshot = { idx -> viewModel.removePendingScreenshot(idx) },
-                        onUploadImages = {
-                            localError = null
-                            viewModel.uploadPendingImages(packageName = packageName)
-                        }
+                        onDismissUpload = { task -> viewModel.dismissUploadTask(task) }
                     )
                 }
             }
@@ -744,15 +776,32 @@ fun PublishAppFormScreen(
 
             item {
                 val activeApkTask = apkUploadTask
+                val activeIconTask = iconUploadTask
+                val activeShotsTask = screenshotsUploadTask
                 val apkHasValidManualUrl = ApkInspector.isValidHttpsUrl(ApkInspector.normalizeHttpsUrl(apkUrl))
-                val isBackgroundPublishMode = mode != PublishFormMode.EDIT_INFO &&
+                val iconHasValidManualUrl = ApkInspector.isValidHttpsUrl(ApkInspector.normalizeHttpsUrl(iconUrl))
+
+                val apkNeedsBg = mode != PublishFormMode.EDIT_INFO &&
                     activeApkTask != null &&
                     activeApkTask.statusEnum() != UploadStatus.COMPLETED &&
                     activeApkTask.statusEnum() != UploadStatus.PUBLISHED &&
                     !apkHasValidManualUrl
+                val iconNeedsBg = mode != PublishFormMode.EDIT_INFO &&
+                    activeIconTask != null &&
+                    activeIconTask.statusEnum() != UploadStatus.COMPLETED &&
+                    activeIconTask.statusEnum() != UploadStatus.PUBLISHED &&
+                    !iconHasValidManualUrl
+                val shotsNeedBg = mode != PublishFormMode.EDIT_INFO &&
+                    activeShotsTask != null &&
+                    activeShotsTask.statusEnum() != UploadStatus.COMPLETED &&
+                    activeShotsTask.statusEnum() != UploadStatus.PUBLISHED
 
-                val submitEnabled = !isBusy && !isPreparingMedia &&
-                    (!imageUploadState.isUploading || isBackgroundPublishMode)
+                val isBackgroundPublishMode = apkNeedsBg || iconNeedsBg || shotsNeedBg
+                val bgTargetTask = activeApkTask?.takeIf { apkNeedsBg }
+                    ?: activeIconTask?.takeIf { iconNeedsBg }
+                    ?: activeShotsTask?.takeIf { shotsNeedBg }
+
+                val submitEnabled = !isBusy && !isPreparingMedia
 
                 Button(
                     onClick = {
@@ -790,17 +839,12 @@ fun PublishAppFormScreen(
                                 localError = validationApkSizeMsg
                                 return@Button
                             }
-                            !isBackgroundPublishMode && !ApkInspector.isValidHttpsUrl(normApk) -> {
+                            !apkNeedsBg && !ApkInspector.isValidHttpsUrl(normApk) -> {
                                 localError = validationApkUrlMsg
                                 return@Button
                             }
-                            !ApkInspector.isValidHttpsUrl(normIcon) &&
-                                !(isBackgroundPublishMode && pendingIcon != null) -> {
-                                localError = if (pendingIcon != null) {
-                                    validationPendingUploadMsg
-                                } else {
-                                    validationIconUrlMsg
-                                }
+                            !ApkInspector.isValidHttpsUrl(normIcon) && !iconNeedsBg -> {
+                                localError = validationIconUrlMsg
                                 return@Button
                             }
                             badScreenshotIndex >= 0 -> {
@@ -823,22 +867,26 @@ fun PublishAppFormScreen(
                             }
                         }
 
-                        if (isBackgroundPublishMode && activeApkTask != null) {
+                        if (isBackgroundPublishMode && bgTargetTask != null) {
                             val pubUsername = profile?.username ?: "publisher"
                             viewModel.queueBackgroundAutoPublish(
-                                taskId = activeApkTask.taskId,
+                                taskId = bgTargetTask.taskId,
                                 payload = AutoPublishPayload(
                                     publisherUsername = pubUsername,
                                     appName = appName,
                                     developerName = developerName,
+                                    packageName = packageName,
                                     description = description,
                                     whatsNew = whatsNew,
                                     categoryName = selectedCategory.name,
                                     ageRatingName = selectedAgeRating.name,
                                     iconUrl = if (ApkInspector.isValidHttpsUrl(normIcon)) normIcon else "",
-                                    pendingIcon = pendingIcon,
+                                    pendingIcon = null,
                                     screenshotUrls = screens,
-                                    pendingScreenshots = pendingScreenshots,
+                                    pendingScreenshots = emptyList(),
+                                    apkUrl = if (ApkInspector.isValidHttpsUrl(normApk)) normApk else "",
+                                    apkSizeBytes = parsedSize,
+                                    apkSha256 = apkSha256,
                                     versionName = versionName,
                                     versionCode = parsedVersionCode,
                                     minSdk = parsedMinSdk.coerceIn(21L, 36L)
@@ -854,6 +902,12 @@ fun PublishAppFormScreen(
                             )
                             return@Button
                         }
+
+                        val completedTasksToDismiss = listOfNotNull(
+                            activeApkTask,
+                            activeIconTask,
+                            activeShotsTask
+                        )
 
                         when (mode) {
                             PublishFormMode.PUBLISH_NEW -> {
@@ -875,7 +929,7 @@ fun PublishAppFormScreen(
                                     versionName = versionName,
                                     versionCode = parsedVersionCode,
                                     minSdk = parsedMinSdk.coerceIn(21L, 36L),
-                                    linkedUploadTask = activeApkTask,
+                                    linkedUploadTasks = completedTasksToDismiss,
                                     onSuccess = {
                                         Toast.makeText(context, appName, Toast.LENGTH_SHORT).show()
                                         onBack()
@@ -901,7 +955,7 @@ fun PublishAppFormScreen(
                                     versionCode = parsedVersionCode,
                                     minSdk = parsedMinSdk.coerceIn(21L, 36L),
                                     status = target.statusEnum(),
-                                    linkedUploadTask = activeApkTask,
+                                    linkedUploadTasks = completedTasksToDismiss,
                                     onSuccess = {
                                         Toast.makeText(context, appName, Toast.LENGTH_SHORT).show()
                                         onBack()

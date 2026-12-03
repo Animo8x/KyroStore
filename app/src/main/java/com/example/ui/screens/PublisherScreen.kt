@@ -27,8 +27,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -79,6 +81,7 @@ import com.example.auth.GoogleSignInHelper
 import com.example.auth.authStateFlow
 import com.example.data.local.UploadStatus
 import com.example.data.local.UploadTaskEntity
+import com.example.data.local.UploadTaskType
 import com.example.data.model.AppStatus
 import com.example.data.model.PublisherProfile
 import com.example.data.model.StoreApp
@@ -385,9 +388,9 @@ private fun PublisherAuthenticatedContent(
                         onEditInfo = { app -> onOpenPublishForm(PublishFormMode.EDIT_INFO, app) },
                         onDeleteRequest = { app -> pendingDeleteApp = app },
                         onOpenAppDetail = onOpenAppDetail,
-                        onPauseUpload = { taskId -> viewModel.pauseApkUpload(taskId) },
-                        onResumeUpload = { task -> viewModel.resumeApkUpload(task.taskId, task.displayTitle) },
-                        onCancelUpload = { taskId -> viewModel.cancelApkUpload(taskId) },
+                        onPauseUpload = { taskId -> viewModel.pauseUpload(taskId) },
+                        onResumeUpload = { task -> viewModel.resumeUpload(task.taskId, task.displayTitle) },
+                        onCancelUpload = { taskId -> viewModel.cancelUpload(taskId) },
                         onDismissUpload = { task -> viewModel.dismissUploadTask(task) },
                         onContinueUploadForm = { task ->
                             val targetMode = PublishFormMode.entries.firstOrNull { it.name == task.mode }
@@ -815,6 +818,18 @@ private fun BackgroundUploadTaskCard(
     onOpenPublishedApp: (String) -> Unit
 ) {
     val status = task.statusEnum()
+    val type = task.taskTypeEnum()
+    val cardTitle = when (type) {
+        UploadTaskType.APK -> task.displayTitle
+        UploadTaskType.ICON -> "${stringResource(R.string.upload_type_icon)} • ${task.displayTitle}"
+        UploadTaskType.SCREENSHOTS -> "${
+            stringResource(
+                R.string.upload_type_screenshots,
+                task.completedItemsCount.coerceAtMost(task.totalItemsCount.coerceAtLeast(1)),
+                task.totalItemsCount.coerceAtLeast(1)
+            )
+        }${if (task.formAppName.isNotBlank()) " • ${task.formAppName}" else ""}"
+    }
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -831,10 +846,12 @@ private fun BackgroundUploadTaskCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = if (status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED) {
-                        Icons.Filled.CheckCircle
-                    } else {
-                        Icons.Filled.CloudUpload
+                    imageVector = when {
+                        status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED ->
+                            Icons.Filled.CheckCircle
+                        type == UploadTaskType.ICON -> Icons.Filled.Image
+                        type == UploadTaskType.SCREENSHOTS -> Icons.Filled.PhotoLibrary
+                        else -> Icons.Filled.CloudUpload
                     },
                     contentDescription = null,
                     tint = if (status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED) {
@@ -846,7 +863,7 @@ private fun BackgroundUploadTaskCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = task.displayTitle,
+                        text = cardTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -857,7 +874,14 @@ private fun BackgroundUploadTaskCard(
                             UploadStatus.QUEUED -> stringResource(R.string.upload_status_queued)
                             UploadStatus.UPLOADING -> stringResource(R.string.upload_status_uploading, task.progressPercent)
                             UploadStatus.PAUSED -> stringResource(R.string.upload_status_paused, task.progressPercent)
-                            UploadStatus.COMPLETED -> stringResource(R.string.form_upload_apk_done)
+                            UploadStatus.COMPLETED -> when (type) {
+                                UploadTaskType.APK -> stringResource(R.string.form_upload_apk_done)
+                                UploadTaskType.ICON -> stringResource(R.string.upload_icon_done)
+                                UploadTaskType.SCREENSHOTS -> stringResource(
+                                    R.string.upload_screenshots_done,
+                                    task.completedItemsCount.coerceAtLeast(1)
+                                )
+                            }
                             UploadStatus.PUBLISHING -> stringResource(R.string.upload_status_publishing)
                             UploadStatus.PUBLISHED -> stringResource(R.string.upload_status_published)
                             UploadStatus.FAILED -> task.errorMessage.ifBlank {

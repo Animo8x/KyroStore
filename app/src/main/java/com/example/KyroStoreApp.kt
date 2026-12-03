@@ -55,7 +55,7 @@ class KyroContainer(context: Context) {
             DownloadDatabase::class.java,
             "kyrostore_downloads.db"
         )
-            .addMigrations(DownloadDatabase.MIGRATION_1_2)
+            .addMigrations(DownloadDatabase.MIGRATION_1_2, DownloadDatabase.MIGRATION_2_3)
             .build()
     }
 

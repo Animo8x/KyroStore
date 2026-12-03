@@ -135,6 +135,15 @@
     <string name="upload_pause_unsupported_note">Storage stream does not support pause; retrying will restart from 0%.</string>
     <string name="pub_section_bg_uploads">Background Uploads</string>
     <string name="pub_action_continue_publish">Continue</string>
+    <string name="upload_type_apk">APK Package</string>
+    <string name="upload_type_icon">App Icon</string>
+    <string name="upload_type_screenshots">Screenshots (%1$d/%2$d)</string>
+    <string name="notif_uploading_icon_title">Uploading app icon: %1$s</string>
+    <string name="notif_uploading_screenshots_title">Uploading screenshots (%1$d/%2$d)</string>
+    <string name="notif_upload_icon_completed_title">App icon uploaded</string>
+    <string name="notif_upload_screenshots_completed_title">Screenshots uploaded (%1$d)</string>
+    <string name="upload_icon_done">Icon uploaded &amp; link filled automatically.</string>
+    <string name="upload_screenshots_done">%1$d screenshot(s) uploaded &amp; added automatically.</string>
 
     <!-- Downloads Screen -->
     <string name="downloads_title">Downloads</string>
@@ -236,7 +245,7 @@
     <string name="form_submit_save">Save Changes</string>
     <string name="form_submit_publish_bg">Publish &amp; Finish Upload in Background</string>
     <string name="form_submit_update_bg">Update &amp; Finish Upload in Background</string>
-    <string name="form_bg_publish_queued">Queued! APK upload will finish in the background and publish automatically even if you exit the store.</string>
+    <string name="form_bg_publish_queued">Queued! Selected files will finish uploading in the background and publish automatically even if you exit the store.</string>
     <string name="form_validation_https">All icon, screenshot, and APK URLs must start with https://</string>
     <string name="form_validation_icon_url">App icon link must be a valid https:// URL (or pick an icon image above).</string>
     <string name="form_validation_screenshots_url">Screenshot link #%1$d must be a valid https:// URL with no spaces.</string>

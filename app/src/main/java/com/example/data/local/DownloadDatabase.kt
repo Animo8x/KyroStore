@@ -60,6 +60,12 @@ enum class UploadStatus {
     FAILED
 }
 
+enum class UploadTaskType {
+    APK,
+    ICON,
+    SCREENSHOTS
+}
+
 @Entity(tableName = "upload_tasks")
 data class UploadTaskEntity(
     @PrimaryKey val taskId: String,
@@ -104,10 +110,20 @@ data class UploadTaskEntity(
     val formMinSdk: Long = 24L,
     val publishedAppId: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val taskType: String = UploadTaskType.APK.name,
+    val mediaItemsSerialized: String = "",
+    val completedUrlsSerialized: String = "",
+    val completedItemsCount: Int = 0,
+    val totalItemsCount: Int = 0,
+    val formApkUrl: String = "",
+    val formApkSizeBytes: Long = 0L
 ) {
     fun statusEnum(): UploadStatus =
         UploadStatus.entries.firstOrNull { it.name == status } ?: UploadStatus.QUEUED
+
+    fun taskTypeEnum(): UploadTaskType =
+        UploadTaskType.entries.firstOrNull { it.name == taskType } ?: UploadTaskType.APK
 
     val progressFraction: Float
         get() = if (totalBytes > 0L) (bytesUploaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
@@ -158,14 +174,40 @@ interface UploadDao {
     @Query(
         "SELECT * FROM upload_tasks " +
             "WHERE publisherId = :publisherId AND mode = :mode AND existingAppId = :existingAppId " +
-            "AND status != 'PUBLISHED' " +
+            "AND taskType = :taskType AND status != 'PUBLISHED' " +
             "ORDER BY updatedAtMillis DESC LIMIT 1"
     )
-    fun observeLatestForForm(
+    fun observeLatestByTypeForForm(
         publisherId: String,
         mode: String,
-        existingAppId: String
+        existingAppId: String,
+        taskType: String
     ): Flow<UploadTaskEntity?>
+
+    @Query(
+        "SELECT * FROM upload_tasks " +
+            "WHERE publisherId = :publisherId AND mode = :mode AND existingAppId = :existingAppId " +
+            "AND taskType = :taskType AND status != 'PUBLISHED' " +
+            "ORDER BY updatedAtMillis DESC LIMIT 1"
+    )
+    suspend fun getLatestByTypeForForm(
+        publisherId: String,
+        mode: String,
+        existingAppId: String,
+        taskType: String
+    ): UploadTaskEntity?
+
+    @Query(
+        "SELECT * FROM upload_tasks " +
+            "WHERE publisherId = :publisherId AND mode = :mode AND existingAppId = :existingAppId " +
+            "AND taskType = :taskType"
+    )
+    suspend fun getForFormByType(
+        publisherId: String,
+        mode: String,
+        existingAppId: String,
+        taskType: String
+    ): List<UploadTaskEntity>
 
     @Query(
         "SELECT * FROM upload_tasks " +
@@ -192,7 +234,7 @@ interface UploadDao {
 
 @Database(
     entities = [DownloadTaskEntity::class, UploadTaskEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class DownloadDatabase : RoomDatabase() {
@@ -251,6 +293,18 @@ abstract class DownloadDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN taskType TEXT NOT NULL DEFAULT 'APK'")
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN mediaItemsSerialized TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN completedUrlsSerialized TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN completedItemsCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN totalItemsCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN formApkUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN formApkSizeBytes INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

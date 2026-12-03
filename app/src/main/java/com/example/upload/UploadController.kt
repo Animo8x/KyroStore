@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import com.example.data.local.UploadDao
 import com.example.data.local.UploadStatus
 import com.example.data.local.UploadTaskEntity
+import com.example.data.local.UploadTaskType
 import com.example.system.InspectedApk
 import com.example.system.PreparedMedia
 import kotlinx.coroutines.CoroutineScope
@@ -19,10 +20,39 @@ import java.io.File
 import java.util.UUID
 import kotlin.math.abs
 
+data class StagedMediaEntry(
+    val filePath: String,
+    val mimeType: String,
+    val displayName: String,
+    val sizeBytes: Long
+) {
+    fun serialize(): String =
+        "${filePath}|${mimeType}|${displayName.replace("|", "_").replace("\n", " ")}|$sizeBytes"
+
+    companion object {
+        fun parseAll(serialized: String): List<StagedMediaEntry> {
+            if (serialized.isBlank()) return emptyList()
+            return serialized.lines()
+                .mapNotNull { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isBlank()) return@mapNotNull null
+                    val parts = trimmed.split("|")
+                    val path = parts.getOrNull(0).orEmpty()
+                    if (path.isBlank()) return@mapNotNull null
+                    val mime = parts.getOrNull(1).orEmpty().ifBlank { "image/jpeg" }
+                    val name = parts.getOrNull(2).orEmpty().ifBlank { File(path).name }
+                    val size = parts.getOrNull(3)?.toLongOrNull() ?: File(path).length().coerceAtLeast(0L)
+                    StagedMediaEntry(path, mime, name, size)
+                }
+        }
+    }
+}
+
 data class AutoPublishPayload(
     val publisherUsername: String,
     val appName: String,
     val developerName: String,
+    val packageName: String,
     val description: String,
     val whatsNew: String,
     val categoryName: String,
@@ -31,6 +61,9 @@ data class AutoPublishPayload(
     val pendingIcon: PreparedMedia?,
     val screenshotUrls: List<String>,
     val pendingScreenshots: List<PreparedMedia>,
+    val apkUrl: String,
+    val apkSizeBytes: Long,
+    val apkSha256: String,
     val versionName: String,
     val versionCode: Long,
     val minSdk: Long
@@ -48,8 +81,10 @@ class UploadController(
     fun observeLatestForForm(
         publisherId: String,
         mode: String,
-        existingAppId: String
-    ): Flow<UploadTaskEntity?> = uploadDao.observeLatestForForm(publisherId, mode, existingAppId)
+        existingAppId: String,
+        taskType: UploadTaskType = UploadTaskType.APK
+    ): Flow<UploadTaskEntity?> =
+        uploadDao.observeLatestByTypeForForm(publisherId, mode, existingAppId, taskType.name)
 
     suspend fun startApkUpload(
         publisherId: String,
@@ -58,8 +93,12 @@ class UploadController(
         apk: InspectedApk,
         appNameHint: String = ""
     ): String = withContext(Dispatchers.IO) {
-        val existingTasks = uploadDao.getForForm(publisherId, mode, existingAppId)
-            .filter { it.statusEnum() != UploadStatus.PUBLISHED }
+        val existingTasks = uploadDao.getForFormByType(
+            publisherId,
+            mode,
+            existingAppId,
+            UploadTaskType.APK.name
+        ).filter { it.statusEnum() != UploadStatus.PUBLISHED }
 
         existingTasks.forEach { old ->
             cancelUpload(old.taskId)
@@ -92,7 +131,208 @@ class UploadController(
             bytesUploaded = 0L,
             status = UploadStatus.QUEUED.name,
             formAppName = appNameHint.trim().ifBlank { apk.appLabel },
-            updatedAtMillis = System.currentTimeMillis()
+            updatedAtMillis = System.currentTimeMillis(),
+            taskType = UploadTaskType.APK.name
+        )
+        uploadDao.upsert(entity)
+
+        val intent = Intent(context, ApkUploadService::class.java).apply {
+            action = ApkUploadService.ACTION_START
+            putExtra(ApkUploadService.EXTRA_TASK_ID, taskId)
+            putExtra(ApkUploadService.EXTRA_TITLE_HINT, entity.displayTitle)
+        }
+        ContextCompat.startForegroundService(context, intent)
+        taskId
+    }
+
+    suspend fun startIconUpload(
+        publisherId: String,
+        mode: String,
+        existingAppId: String,
+        prepared: PreparedMedia,
+        appNameHint: String = "",
+        packageNameHint: String = ""
+    ): String = withContext(Dispatchers.IO) {
+        val existingTasks = uploadDao.getForFormByType(
+            publisherId,
+            mode,
+            existingAppId,
+            UploadTaskType.ICON.name
+        ).filter { it.statusEnum() != UploadStatus.PUBLISHED }
+
+        existingTasks.forEach { old ->
+            cancelUpload(old.taskId)
+        }
+
+        val taskId = "icon_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val stagingDir = ApkUploadService.getUploadStagingDir(context)
+        val ext = if (prepared.mimeType == "image/png") "png" else "jpg"
+        val stagedFile = File(stagingDir, "${taskId}.$ext")
+
+        if (prepared.file.exists() && prepared.file.absolutePath != stagedFile.absolutePath) {
+            prepared.file.copyTo(stagedFile, overwrite = true)
+            runCatching { prepared.file.delete() }
+        }
+        val sizeBytes = if (stagedFile.exists()) stagedFile.length() else prepared.sizeBytes
+        val entry = StagedMediaEntry(
+            filePath = stagedFile.absolutePath,
+            mimeType = prepared.mimeType,
+            displayName = prepared.displayName,
+            sizeBytes = sizeBytes
+        )
+
+        val entity = UploadTaskEntity(
+            taskId = taskId,
+            publisherId = publisherId,
+            mode = mode,
+            existingAppId = existingAppId,
+            fileName = prepared.displayName.ifBlank { stagedFile.name },
+            localFilePath = stagedFile.absolutePath,
+            packageName = packageNameHint.trim(),
+            versionName = "1.0",
+            versionCode = 1L,
+            totalBytes = sizeBytes,
+            bytesUploaded = 0L,
+            status = UploadStatus.QUEUED.name,
+            supportsPauseResume = true,
+            formAppName = appNameHint.trim(),
+            updatedAtMillis = System.currentTimeMillis(),
+            taskType = UploadTaskType.ICON.name,
+            mediaItemsSerialized = entry.serialize(),
+            completedUrlsSerialized = "",
+            completedItemsCount = 0,
+            totalItemsCount = 1
+        )
+        uploadDao.upsert(entity)
+
+        val intent = Intent(context, ApkUploadService::class.java).apply {
+            action = ApkUploadService.ACTION_START
+            putExtra(ApkUploadService.EXTRA_TASK_ID, taskId)
+            putExtra(ApkUploadService.EXTRA_TITLE_HINT, entity.fileName)
+        }
+        ContextCompat.startForegroundService(context, intent)
+        taskId
+    }
+
+    suspend fun startScreenshotsUpload(
+        publisherId: String,
+        mode: String,
+        existingAppId: String,
+        preparedList: List<PreparedMedia>,
+        existingUrlCount: Int = 0,
+        appNameHint: String = "",
+        packageNameHint: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        if (preparedList.isEmpty()) return@withContext null
+
+        val oldTasks = uploadDao.getForFormByType(
+            publisherId,
+            mode,
+            existingAppId,
+            UploadTaskType.SCREENSHOTS.name
+        ).filter { it.statusEnum() != UploadStatus.PUBLISHED }
+
+        // Preserve still-pending items and partial completed URLs if adding more screenshots mid-batch
+        val carriedCompletedUrls = mutableListOf<String>()
+        val carriedPendingEntries = mutableListOf<StagedMediaEntry>()
+        var carriedCompletedBytes = 0L
+
+        oldTasks.forEach { old ->
+            val oldStatus = old.statusEnum()
+            if (oldStatus == UploadStatus.COMPLETED) {
+                // Already delivered to form text field; remove task row cleanly without deleting uploaded files
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(5000 + (abs(old.taskId.hashCode()) % 10000) * 15)
+                uploadDao.deleteById(old.taskId)
+            } else {
+                // Stop active worker cleanly first via cancel broadcast WITHOUT wiping un-uploaded staged files yet
+                context.startService(
+                    Intent(context, ApkUploadService::class.java).apply {
+                        action = ApkUploadService.ACTION_PAUSE
+                        putExtra(ApkUploadService.EXTRA_TASK_ID, old.taskId)
+                    }
+                )
+                carriedCompletedUrls.addAll(
+                    old.completedUrlsSerialized.lines().map { it.trim() }.filter { it.isNotBlank() }
+                )
+                val allOldItems = StagedMediaEntry.parseAll(old.mediaItemsSerialized)
+                val remainingIdx = old.completedItemsCount.coerceIn(0, allOldItems.size)
+                allOldItems.take(remainingIdx).forEach { carriedCompletedBytes += it.sizeBytes }
+                allOldItems.drop(remainingIdx).forEach { entry ->
+                    if (File(entry.filePath).exists()) {
+                        carriedPendingEntries.add(entry)
+                    }
+                }
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(5000 + (abs(old.taskId.hashCode()) % 10000) * 15)
+                uploadDao.deleteById(old.taskId)
+            }
+        }
+
+        val taskId = "shots_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val stagingDir = ApkUploadService.getUploadStagingDir(context)
+        val remainingSlots = (8 - existingUrlCount.coerceAtLeast(0) - carriedPendingEntries.size)
+            .coerceAtLeast(0)
+        val itemsToStage = if (remainingSlots > 0) preparedList.take(remainingSlots) else preparedList.take(8)
+
+        val newEntries = mutableListOf<StagedMediaEntry>()
+        itemsToStage.forEachIndexed { idx, media ->
+            val ext = if (media.mimeType == "image/png") "png" else "jpg"
+            val dest = File(stagingDir, "${taskId}_$idx.$ext")
+            if (media.file.exists() && media.file.absolutePath != dest.absolutePath) {
+                media.file.copyTo(dest, overwrite = true)
+                runCatching { media.file.delete() }
+            }
+            if (dest.exists()) {
+                newEntries.add(
+                    StagedMediaEntry(
+                        filePath = dest.absolutePath,
+                        mimeType = media.mimeType,
+                        displayName = media.displayName,
+                        sizeBytes = dest.length()
+                    )
+                )
+            }
+        }
+
+        // Rebuild serialized list keeping placeholder slots for already-completed items if any,
+        // or cleanly starting at completedItemsCount = 0 with only pending entries + new entries
+        val allPending = (carriedPendingEntries + newEntries).take(8)
+        if (allPending.isEmpty()) return@withContext null
+
+        val completedCount = carriedCompletedUrls.size
+        val placeholderCompleted = carriedCompletedUrls.mapIndexed { idx, _ ->
+            StagedMediaEntry(
+                filePath = "__done__$idx",
+                mimeType = "image/jpeg",
+                displayName = "screenshot_$idx",
+                sizeBytes = 0L
+            )
+        }
+        val combinedItems = placeholderCompleted + allPending
+        val totalBytes = carriedCompletedBytes + allPending.sumOf { it.sizeBytes }
+
+        val entity = UploadTaskEntity(
+            taskId = taskId,
+            publisherId = publisherId,
+            mode = mode,
+            existingAppId = existingAppId,
+            fileName = allPending.firstOrNull()?.displayName ?: "screenshots",
+            localFilePath = allPending.firstOrNull()?.filePath.orEmpty(),
+            packageName = packageNameHint.trim(),
+            versionName = "1.0",
+            versionCode = 1L,
+            totalBytes = totalBytes.coerceAtLeast(1L),
+            bytesUploaded = carriedCompletedBytes.coerceAtMost(totalBytes),
+            status = UploadStatus.QUEUED.name,
+            supportsPauseResume = true,
+            formAppName = appNameHint.trim(),
+            updatedAtMillis = System.currentTimeMillis(),
+            taskType = UploadTaskType.SCREENSHOTS.name,
+            mediaItemsSerialized = combinedItems.joinToString("\n") { it.serialize() },
+            completedUrlsSerialized = carriedCompletedUrls.joinToString("\n"),
+            completedItemsCount = completedCount,
+            totalItemsCount = combinedItems.size
         )
         uploadDao.upsert(entity)
 
@@ -133,6 +373,8 @@ class UploadController(
         val updated = current.copy(
             autoPublishRequested = true,
             publisherUsername = payload.publisherUsername,
+            packageName = payload.packageName.trim().ifBlank { current.packageName },
+            sha256 = payload.apkSha256.trim().ifBlank { current.sha256 },
             formAppName = payload.appName.trim(),
             formDeveloperName = payload.developerName.trim(),
             formDescription = payload.description.trim(),
@@ -144,6 +386,8 @@ class UploadController(
             pendingIconMime = stagedIconMime,
             formScreenshotUrlsSerialized = payload.screenshotUrls.joinToString("\n"),
             pendingScreenshotPathsSerialized = stagedShots.joinToString("\n"),
+            formApkUrl = payload.apkUrl,
+            formApkSizeBytes = payload.apkSizeBytes,
             formVersionName = payload.versionName.trim(),
             formVersionCode = payload.versionCode,
             formMinSdk = payload.minSdk,
@@ -186,18 +430,27 @@ class UploadController(
 
     fun dismissTask(task: UploadTaskEntity) {
         scope.launch {
-            if (task.localFilePath.isNotBlank()) runCatching { File(task.localFilePath).delete() }
-            if (task.pendingIconPath.isNotBlank()) runCatching { File(task.pendingIconPath).delete() }
-            if (task.pendingScreenshotPathsSerialized.isNotBlank()) {
-                task.pendingScreenshotPathsSerialized.lines().forEach { line ->
-                    val path = line.substringBefore("|")
-                    if (path.isNotBlank()) runCatching { File(path).delete() }
-                }
-            }
+            deleteLocalFilesForTask(task)
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notifId = 5000 + (abs(task.taskId.hashCode()) % 10000) * 15
             nm.cancel(notifId)
             uploadDao.deleteById(task.taskId)
+        }
+    }
+
+    private fun deleteLocalFilesForTask(task: UploadTaskEntity) {
+        if (task.localFilePath.isNotBlank()) runCatching { File(task.localFilePath).delete() }
+        if (task.pendingIconPath.isNotBlank()) runCatching { File(task.pendingIconPath).delete() }
+        if (task.pendingScreenshotPathsSerialized.isNotBlank()) {
+            task.pendingScreenshotPathsSerialized.lines().forEach { line ->
+                val path = line.substringBefore("|")
+                if (path.isNotBlank()) runCatching { File(path).delete() }
+            }
+        }
+        StagedMediaEntry.parseAll(task.mediaItemsSerialized).forEach { entry ->
+            if (!entry.filePath.startsWith("__done__")) {
+                runCatching { File(entry.filePath).delete() }
+            }
         }
     }
 }
