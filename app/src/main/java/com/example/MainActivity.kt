@@ -55,6 +55,7 @@ import com.example.data.local.DownloadStatus
 import com.example.data.model.StoreApp
 import com.example.download.ApkDownloadService
 import com.example.ui.components.OfflineScreen
+import com.example.upload.ApkUploadService
 import com.example.ui.screens.AppDetailScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
@@ -91,16 +92,24 @@ private data class TopLevelTab(
 
 class MainActivity : ComponentActivity() {
     private val pendingOpenAppId = mutableStateOf<String?>(null)
+    private val pendingOpenPublisher = mutableStateOf(false)
+    private val pendingOpenUploadFormMode = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        extractDeepLinkAppId(intent)
+        extractDeepLinks(intent)
         setContent {
             KyroStoreTheme {
                 KyroStoreRoot(
                     deepLinkAppId = pendingOpenAppId.value,
-                    onConsumeDeepLink = { pendingOpenAppId.value = null }
+                    onConsumeDeepLink = { pendingOpenAppId.value = null },
+                    deepLinkOpenPublisher = pendingOpenPublisher.value,
+                    deepLinkUploadFormMode = pendingOpenUploadFormMode.value,
+                    onConsumeUploadDeepLink = {
+                        pendingOpenPublisher.value = false
+                        pendingOpenUploadFormMode.value = null
+                    }
                 )
             }
         }
@@ -109,13 +118,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractDeepLinkAppId(intent)
+        extractDeepLinks(intent)
     }
 
-    private fun extractDeepLinkAppId(intent: Intent?) {
+    private fun extractDeepLinks(intent: Intent?) {
         val appId = intent?.getStringExtra(ApkDownloadService.EXTRA_OPEN_APP_ID)
         if (!appId.isNullOrBlank()) {
             pendingOpenAppId.value = appId
+        }
+        if (intent?.getBooleanExtra(ApkUploadService.EXTRA_OPEN_PUBLISHER, false) == true) {
+            pendingOpenPublisher.value = true
+        }
+        val uploadMode = intent?.getStringExtra(ApkUploadService.EXTRA_OPEN_UPLOAD_FORM_MODE)
+        if (!uploadMode.isNullOrBlank()) {
+            pendingOpenUploadFormMode.value = uploadMode
         }
     }
 }
@@ -123,7 +139,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun KyroStoreRoot(
     deepLinkAppId: String?,
-    onConsumeDeepLink: () -> Unit
+    onConsumeDeepLink: () -> Unit,
+    deepLinkOpenPublisher: Boolean,
+    deepLinkUploadFormMode: String?,
+    onConsumeUploadDeepLink: () -> Unit
 ) {
     val storeViewModel: StoreViewModel = viewModel(
         factory = viewModelFactory {
@@ -169,6 +188,22 @@ private fun KyroStoreRoot(
                 launchSingleTop = true
             }
             onConsumeDeepLink()
+        }
+    }
+
+    LaunchedEffect(deepLinkOpenPublisher, deepLinkUploadFormMode) {
+        if (!deepLinkUploadFormMode.isNullOrBlank()) {
+            val mode = PublishFormMode.entries.firstOrNull { it.name == deepLinkUploadFormMode }
+                ?: PublishFormMode.PUBLISH_NEW
+            navController.navigate(Routes.PUBLISHER) { launchSingleTop = true }
+            if (mode == PublishFormMode.PUBLISH_NEW) {
+                editingStoreApp = null
+                navController.navigate(Routes.publishForm(mode)) { launchSingleTop = true }
+            }
+            onConsumeUploadDeepLink()
+        } else if (deepLinkOpenPublisher) {
+            navController.navigate(Routes.PUBLISHER) { launchSingleTop = true }
+            onConsumeUploadDeepLink()
         }
     }
 

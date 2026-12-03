@@ -111,9 +111,30 @@
     <string name="install_perm_title">Allow App Installs</string>
     <string name="install_perm_body">Android requires permission for KyroStore to launch the system installer for downloaded APKs. Enable "Allow from this source" in settings, then return to install.</string>
     <string name="install_perm_open_settings">Open Settings</string>
-    <string name="notif_perm_title">Enable Download Notifications</string>
-    <string name="notif_perm_body">Allow notifications so KyroStore can display background download progress and notify you when APKs finish downloading.</string>
+    <string name="notif_perm_title">Enable Notifications</string>
+    <string name="notif_perm_body">Allow notifications so KyroStore can display background download and upload progress even after you exit the app.</string>
     <string name="notif_perm_allow">Allow</string>
+
+    <!-- Background APK Upload Notifications & States -->
+    <string name="notif_upload_channel_name">App Uploads</string>
+    <string name="notif_upload_channel_desc">Shows live progress and completion alerts for background APK uploads.</string>
+    <string name="notif_uploading_title">Uploading %1$s</string>
+    <string name="notif_upload_paused_title">Upload paused: %1$s</string>
+    <string name="notif_upload_completed_title">APK uploaded: %1$s</string>
+    <string name="notif_upload_completed_body">Tap to return to KyroStore and finish publishing.</string>
+    <string name="notif_publishing_title">Publishing %1$s…</string>
+    <string name="notif_published_title">%1$s published to KyroStore</string>
+    <string name="notif_published_body">Your app is now live on KyroStore. Tap to view.</string>
+    <string name="notif_upload_failed_title">Upload failed: %1$s</string>
+    <string name="upload_status_queued">Preparing background upload…</string>
+    <string name="upload_status_uploading">Uploading in background… %1$d%%</string>
+    <string name="upload_status_paused">Upload paused (%1$d%%)</string>
+    <string name="upload_status_publishing">Finalizing &amp; publishing to store…</string>
+    <string name="upload_status_published">Published in background</string>
+    <string name="upload_bg_hint">Continues uploading in the background even if you leave KyroStore.</string>
+    <string name="upload_pause_unsupported_note">Storage stream does not support pause; retrying will restart from 0%.</string>
+    <string name="pub_section_bg_uploads">Background Uploads</string>
+    <string name="pub_action_continue_publish">Continue</string>
 
     <!-- Downloads Screen -->
     <string name="downloads_title">Downloads</string>
@@ -213,6 +234,9 @@
     <string name="form_submit_publish">Publish to Store</string>
     <string name="form_submit_update">Publish Update</string>
     <string name="form_submit_save">Save Changes</string>
+    <string name="form_submit_publish_bg">Publish &amp; Finish Upload in Background</string>
+    <string name="form_submit_update_bg">Update &amp; Finish Upload in Background</string>
+    <string name="form_bg_publish_queued">Queued! APK upload will finish in the background and publish automatically even if you exit the store.</string>
     <string name="form_validation_https">All icon, screenshot, and APK URLs must start with https://</string>
     <string name="form_validation_icon_url">App icon link must be a valid https:// URL (or pick an icon image above).</string>
     <string name="form_validation_screenshots_url">Screenshot link #%1$d must be a valid https:// URL with no spaces.</string>

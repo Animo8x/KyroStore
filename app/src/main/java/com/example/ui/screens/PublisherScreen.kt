@@ -22,9 +22,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -69,6 +77,8 @@ import com.example.KyroStoreApp
 import com.example.R
 import com.example.auth.GoogleSignInHelper
 import com.example.auth.authStateFlow
+import com.example.data.local.UploadStatus
+import com.example.data.local.UploadTaskEntity
 import com.example.data.model.AppStatus
 import com.example.data.model.PublisherProfile
 import com.example.data.model.StoreApp
@@ -109,7 +119,11 @@ fun PublisherPortalRoute(
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY]) as KyroStoreApp
-                        PublisherViewModel(user.uid, app.container.publisherRepository)
+                        PublisherViewModel(
+                            currentUserId = user.uid,
+                            publisherRepository = app.container.publisherRepository,
+                            uploadController = app.container.uploadController
+                        )
                     }
                 }
             )
@@ -255,6 +269,7 @@ private fun PublisherAuthenticatedContent(
 
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val myAppsState by viewModel.myAppsState.collectAsStateWithLifecycle()
+    val uploadTasks by viewModel.uploadTasksState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val errorMsg by viewModel.errorMessage.collectAsStateWithLifecycle()
 
@@ -360,14 +375,30 @@ private fun PublisherAuthenticatedContent(
                         modifier = Modifier.padding(innerPadding)
                     )
                 } else {
+                    val publishedAppsList = (myAppsState as? UiState.Success)?.data.orEmpty()
                     PublisherDashboardList(
                         profile = profile,
                         myAppsState = myAppsState,
+                        uploadTasks = uploadTasks,
                         onPublishNew = { onOpenPublishForm(PublishFormMode.PUBLISH_NEW, null) },
                         onUpdateVersion = { app -> onOpenPublishForm(PublishFormMode.UPDATE_VERSION, app) },
                         onEditInfo = { app -> onOpenPublishForm(PublishFormMode.EDIT_INFO, app) },
                         onDeleteRequest = { app -> pendingDeleteApp = app },
                         onOpenAppDetail = onOpenAppDetail,
+                        onPauseUpload = { taskId -> viewModel.pauseApkUpload(taskId) },
+                        onResumeUpload = { task -> viewModel.resumeApkUpload(task.taskId, task.displayTitle) },
+                        onCancelUpload = { taskId -> viewModel.cancelApkUpload(taskId) },
+                        onDismissUpload = { task -> viewModel.dismissUploadTask(task) },
+                        onContinueUploadForm = { task ->
+                            val targetMode = PublishFormMode.entries.firstOrNull { it.name == task.mode }
+                                ?: PublishFormMode.PUBLISH_NEW
+                            val targetExisting = if (task.existingAppId.isNotBlank()) {
+                                publishedAppsList.firstOrNull { it.id == task.existingAppId }
+                            } else {
+                                null
+                            }
+                            onOpenPublishForm(targetMode, targetExisting)
+                        },
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -511,11 +542,17 @@ private fun CreatePublisherProfileView(
 private fun PublisherDashboardList(
     profile: PublisherProfile,
     myAppsState: UiState<List<StoreApp>>,
+    uploadTasks: List<UploadTaskEntity>,
     onPublishNew: () -> Unit,
     onUpdateVersion: (StoreApp) -> Unit,
     onEditInfo: (StoreApp) -> Unit,
     onDeleteRequest: (StoreApp) -> Unit,
     onOpenAppDetail: (String) -> Unit,
+    onPauseUpload: (String) -> Unit,
+    onResumeUpload: (UploadTaskEntity) -> Unit,
+    onCancelUpload: (String) -> Unit,
+    onDismissUpload: (UploadTaskEntity) -> Unit,
+    onContinueUploadForm: (UploadTaskEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -566,6 +603,27 @@ private fun PublisherDashboardList(
                         Text(stringResource(R.string.pub_btn_publish_new))
                     }
                 }
+            }
+        }
+
+        if (uploadTasks.isNotEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.pub_section_bg_uploads),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            items(uploadTasks, key = { "upload_${it.taskId}" }) { task ->
+                BackgroundUploadTaskCard(
+                    task = task,
+                    onPause = { onPauseUpload(task.taskId) },
+                    onResume = { onResumeUpload(task) },
+                    onCancel = { onCancelUpload(task.taskId) },
+                    onDismiss = { onDismissUpload(task) },
+                    onContinueForm = { onContinueUploadForm(task) },
+                    onOpenPublishedApp = { appId -> onOpenAppDetail(appId) }
+                )
             }
         }
 
@@ -740,6 +798,250 @@ private fun MyPublishedAppCard(
                         contentDescription = stringResource(R.string.pub_action_delete_app),
                         tint = MaterialTheme.colorScheme.error
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundUploadTaskCard(
+    task: UploadTaskEntity,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    onContinueForm: () -> Unit,
+    onOpenPublishedApp: (String) -> Unit
+) {
+    val status = task.statusEnum()
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED) {
+                        Icons.Filled.CheckCircle
+                    } else {
+                        Icons.Filled.CloudUpload
+                    },
+                    contentDescription = null,
+                    tint = if (status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.displayTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when (status) {
+                            UploadStatus.QUEUED -> stringResource(R.string.upload_status_queued)
+                            UploadStatus.UPLOADING -> stringResource(R.string.upload_status_uploading, task.progressPercent)
+                            UploadStatus.PAUSED -> stringResource(R.string.upload_status_paused, task.progressPercent)
+                            UploadStatus.COMPLETED -> stringResource(R.string.form_upload_apk_done)
+                            UploadStatus.PUBLISHING -> stringResource(R.string.upload_status_publishing)
+                            UploadStatus.PUBLISHED -> stringResource(R.string.upload_status_published)
+                            UploadStatus.FAILED -> task.errorMessage.ifBlank {
+                                stringResource(R.string.form_storage_error_hint, "")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (status) {
+                            UploadStatus.COMPLETED, UploadStatus.PUBLISHED -> MaterialTheme.colorScheme.tertiary
+                            UploadStatus.FAILED -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                    )
+                }
+                if (status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.downloads_clear_entry)
+                        )
+                    }
+                }
+            }
+
+            if (status == UploadStatus.QUEUED ||
+                status == UploadStatus.UPLOADING ||
+                status == UploadStatus.PAUSED ||
+                status == UploadStatus.PUBLISHING
+            ) {
+                if (status == UploadStatus.QUEUED || status == UploadStatus.PUBLISHING) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { task.progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.download_bytes_progress,
+                            FormatUtils.formatBytes(task.bytesUploaded),
+                            FormatUtils.formatBytes(task.totalBytes)
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (status == UploadStatus.UPLOADING && task.speedBytesPerSec > 0L) {
+                        Text(
+                            text = stringResource(
+                                R.string.download_speed_eta,
+                                FormatUtils.formatBytes(task.speedBytesPerSec),
+                                FormatUtils.formatEta(task.etaSeconds)
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when (status) {
+                    UploadStatus.PAUSED -> {
+                        Button(
+                            onClick = onResume,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_resume))
+                        }
+                        OutlinedButton(
+                            onClick = onCancel,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.btn_cancel_download))
+                        }
+                    }
+                    UploadStatus.UPLOADING, UploadStatus.QUEUED -> {
+                        if (task.supportsPauseResume) {
+                            OutlinedButton(
+                                onClick = onPause,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.btn_pause))
+                            }
+                        }
+                        if (!task.autoPublishRequested) {
+                            OutlinedButton(
+                                onClick = onContinueForm,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pub_action_continue_publish),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onCancel,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.btn_cancel_download))
+                        }
+                    }
+                    UploadStatus.FAILED -> {
+                        Button(
+                            onClick = onResume,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_retry))
+                        }
+                        OutlinedButton(
+                            onClick = onCancel,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Text(stringResource(R.string.btn_cancel_download))
+                        }
+                    }
+                    UploadStatus.COMPLETED -> {
+                        Button(
+                            onClick = onContinueForm,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Text(stringResource(R.string.pub_action_continue_publish))
+                        }
+                    }
+                    UploadStatus.PUBLISHED -> {
+                        if (task.publishedAppId.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { onOpenPublishedApp(task.publishedAppId) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                            ) {
+                                Text(stringResource(R.string.btn_open_app))
+                            }
+                        }
+                    }
+                    UploadStatus.PUBLISHING -> Unit
                 }
             }
         }

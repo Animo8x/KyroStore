@@ -25,8 +25,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -51,36 +55,35 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
-import com.example.system.InspectedApk
+import com.example.data.local.UploadStatus
+import com.example.data.local.UploadTaskEntity
 import com.example.system.PreparedMedia
 import com.example.ui.viewmodel.UploadQueueState
 import com.example.util.FormatUtils
 
 @Composable
 fun PublishMediaCard(
-    inspectedApk: InspectedApk?,
+    apkUploadTask: UploadTaskEntity?,
     pendingIcon: PreparedMedia?,
     pendingScreenshots: List<PreparedMedia>,
     isPreparingMedia: Boolean,
     isFormBusy: Boolean,
     imageUploadState: UploadQueueState,
-    apkUploadState: UploadQueueState,
     apkInspectionSummary: String?,
     onPickApk: () -> Unit,
     onPickIcon: () -> Unit,
     onPickScreenshots: () -> Unit,
-    onClearPendingApk: () -> Unit,
+    onPauseApkUpload: (String) -> Unit,
+    onResumeApkUpload: (String, String) -> Unit,
+    onCancelApkUpload: (String) -> Unit,
     onClearPendingIcon: () -> Unit,
     onRemovePendingScreenshot: (Int) -> Unit,
     onUploadImages: () -> Unit,
-    onUploadApk: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val hasPendingApkFile = inspectedApk?.cachedFilePath?.isNotBlank() == true
     val pendingImagesCount = (if (pendingIcon != null) 1 else 0) + pendingScreenshots.size
     val pickerEnabled = !isPreparingMedia && !isFormBusy
-    val removeApkEnabled = !isPreparingMedia && !apkUploadState.isUploading && !isFormBusy
     val removeImagesEnabled = !isPreparingMedia && !imageUploadState.isUploading && !isFormBusy
 
     Card(
@@ -114,6 +117,16 @@ fun PublishMediaCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary,
                     fontWeight = FontWeight.Medium
+                )
+            }
+
+            // Durable background APK upload card (backed by Room + ApkUploadService)
+            if (apkUploadTask != null) {
+                ApkBackgroundUploadSection(
+                    task = apkUploadTask,
+                    onPause = { onPauseApkUpload(apkUploadTask.taskId) },
+                    onResume = { onResumeApkUpload(apkUploadTask.taskId, apkUploadTask.displayTitle) },
+                    onCancel = { onCancelApkUpload(apkUploadTask.taskId) }
                 )
             }
 
@@ -169,29 +182,6 @@ fun PublishMediaCard(
                     )
                 }
             }
-
-            // Pending APK chip & independent APK upload lane
-            if (hasPendingApkFile && inspectedApk != null) {
-                PendingFileRow(
-                    title = stringResource(
-                        R.string.form_pending_apk_ready,
-                        FormatUtils.formatBytes(inspectedApk.sizeBytes)
-                    ),
-                    subtitle = inspectedApk.fileName,
-                    enabled = removeApkEnabled,
-                    onRemove = onClearPendingApk
-                )
-            }
-
-            UploadLaneStatusSection(
-                state = apkUploadState,
-                pendingCount = if (hasPendingApkFile) 1 else 0,
-                uploadButtonLabel = stringResource(R.string.form_upload_apk_action),
-                doneLabel = stringResource(R.string.form_upload_apk_done),
-                uploadButtonEnabled = pickerEnabled,
-                uploadButtonTag = "form_upload_apk_button",
-                onRetryOrUpload = onUploadApk
-            )
 
             // Pending Icon preview row
             if (pendingIcon != null) {
@@ -302,7 +292,7 @@ fun PublishMediaCard(
                 }
             }
 
-            // Independent Images upload lane (never blocked by APK upload)
+            // Independent immediate Images upload lane
             UploadLaneStatusSection(
                 state = imageUploadState,
                 pendingCount = pendingImagesCount,
@@ -312,6 +302,220 @@ fun PublishMediaCard(
                 uploadButtonTag = "form_upload_storage_button",
                 onRetryOrUpload = onUploadImages
             )
+        }
+    }
+}
+
+@Composable
+private fun ApkBackgroundUploadSection(
+    task: UploadTaskEntity,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val status = task.statusEnum()
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED) {
+                        Icons.Filled.CheckCircle
+                    } else {
+                        Icons.Filled.Android
+                    },
+                    contentDescription = null,
+                    tint = if (status == UploadStatus.COMPLETED || status == UploadStatus.PUBLISHED) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.fileName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when (status) {
+                            UploadStatus.QUEUED -> stringResource(R.string.upload_status_queued)
+                            UploadStatus.UPLOADING -> stringResource(R.string.upload_status_uploading, task.progressPercent)
+                            UploadStatus.PAUSED -> stringResource(R.string.upload_status_paused, task.progressPercent)
+                            UploadStatus.COMPLETED -> stringResource(R.string.form_upload_apk_done)
+                            UploadStatus.PUBLISHING -> stringResource(R.string.upload_status_publishing)
+                            UploadStatus.PUBLISHED -> stringResource(R.string.upload_status_published)
+                            UploadStatus.FAILED -> task.errorMessage.ifBlank {
+                                stringResource(R.string.form_storage_error_hint, "")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (status) {
+                            UploadStatus.COMPLETED, UploadStatus.PUBLISHED -> MaterialTheme.colorScheme.tertiary
+                            UploadStatus.FAILED -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (status == UploadStatus.QUEUED ||
+                status == UploadStatus.UPLOADING ||
+                status == UploadStatus.PAUSED ||
+                status == UploadStatus.PUBLISHING
+            ) {
+                if (status == UploadStatus.QUEUED ||
+                    status == UploadStatus.PUBLISHING ||
+                    (status == UploadStatus.UPLOADING && task.totalBytes <= 0L)
+                ) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { task.progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.download_bytes_progress,
+                            FormatUtils.formatBytes(task.bytesUploaded),
+                            FormatUtils.formatBytes(task.totalBytes)
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (status == UploadStatus.UPLOADING && task.speedBytesPerSec > 0L) {
+                        Text(
+                            text = stringResource(
+                                R.string.download_speed_eta,
+                                FormatUtils.formatBytes(task.speedBytesPerSec),
+                                FormatUtils.formatEta(task.etaSeconds)
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.upload_bg_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (status == UploadStatus.PAUSED) {
+                        Button(
+                            onClick = onResume,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("form_resume_upload_button")
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.btn_resume))
+                        }
+                    } else if (status == UploadStatus.UPLOADING && task.supportsPauseResume) {
+                        OutlinedButton(
+                            onClick = onPause,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("form_pause_upload_button")
+                        ) {
+                            Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.btn_pause))
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("form_cancel_upload_button")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.btn_cancel_download))
+                    }
+                }
+            } else if (status == UploadStatus.FAILED) {
+                val friendlyStorageMsg = when (task.errorHttpCode) {
+                    404 -> stringResource(R.string.form_storage_not_enabled)
+                    403 -> stringResource(R.string.form_storage_permission_denied)
+                    413 -> stringResource(R.string.form_storage_apk_too_large)
+                    401 -> stringResource(R.string.form_storage_auth_expired)
+                    else -> stringResource(R.string.form_storage_error_hint, task.errorMessage)
+                }
+                Text(
+                    text = friendlyStorageMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onResume,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("form_retry_upload_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_retry))
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.btn_cancel_download))
+                    }
+                }
+            }
         }
     }
 }
@@ -448,57 +652,6 @@ private fun UploadLaneStatusSection(
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun PendingFileRow(
-    title: String,
-    subtitle: String,
-    enabled: Boolean,
-    onRemove: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Android,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        IconButton(
-            onClick = onRemove,
-            enabled = enabled,
-            modifier = Modifier.minimumInteractiveComponentSize()
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Close,
-                contentDescription = stringResource(R.string.form_remove_item)
-            )
         }
     }
 }

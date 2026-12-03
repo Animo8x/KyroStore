@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 enum class DownloadStatus {
@@ -48,6 +50,82 @@ data class DownloadTaskEntity(
         get() = (progressFraction * 100f).toInt().coerceIn(0, 100)
 }
 
+enum class UploadStatus {
+    QUEUED,
+    UPLOADING,
+    PAUSED,
+    COMPLETED,
+    PUBLISHING,
+    PUBLISHED,
+    FAILED
+}
+
+@Entity(tableName = "upload_tasks")
+data class UploadTaskEntity(
+    @PrimaryKey val taskId: String,
+    val publisherId: String,
+    val mode: String,
+    val existingAppId: String = "",
+    val fileName: String,
+    val localFilePath: String,
+    val packageName: String,
+    val appLabel: String = "",
+    val versionName: String,
+    val versionCode: Long,
+    val minSdk: Long = 24L,
+    val sha256: String = "",
+    val totalBytes: Long = 0L,
+    val bytesUploaded: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = -1L,
+    val status: String = UploadStatus.QUEUED.name,
+    val supportsPauseResume: Boolean = true,
+    val manifestId: String = "",
+    val nextChunkIndex: Int = 0,
+    val chunkCount: Int = 0,
+    val uploadedApkUrl: String = "",
+    val errorHttpCode: Int? = null,
+    val errorMessage: String = "",
+    val autoPublishRequested: Boolean = false,
+    val publisherUsername: String = "",
+    val formAppName: String = "",
+    val formDeveloperName: String = "",
+    val formDescription: String = "",
+    val formWhatsNew: String = "",
+    val formCategory: String = "",
+    val formAgeRating: String = "",
+    val formIconUrl: String = "",
+    val pendingIconPath: String = "",
+    val pendingIconMime: String = "",
+    val formScreenshotUrlsSerialized: String = "",
+    val pendingScreenshotPathsSerialized: String = "",
+    val formVersionName: String = "",
+    val formVersionCode: Long = 1L,
+    val formMinSdk: Long = 24L,
+    val publishedAppId: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+    fun statusEnum(): UploadStatus =
+        UploadStatus.entries.firstOrNull { it.name == status } ?: UploadStatus.QUEUED
+
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (bytesUploaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val progressPercent: Int
+        get() = (progressFraction * 100f).toInt().coerceIn(0, 100)
+
+    val isActiveUpload: Boolean
+        get() = statusEnum() in setOf(
+            UploadStatus.QUEUED,
+            UploadStatus.UPLOADING,
+            UploadStatus.PUBLISHING
+        )
+
+    val displayTitle: String
+        get() = formAppName.ifBlank { appLabel }.ifBlank { fileName }
+}
+
 @Dao
 interface DownloadDao {
     @Query("SELECT * FROM download_tasks ORDER BY updatedAtMillis DESC")
@@ -69,7 +147,111 @@ interface DownloadDao {
     suspend fun countActive(): Int
 }
 
-@Database(entities = [DownloadTaskEntity::class], version = 1, exportSchema = false)
+@Dao
+interface UploadDao {
+    @Query("SELECT * FROM upload_tasks WHERE publisherId = :publisherId ORDER BY updatedAtMillis DESC")
+    fun observeByPublisher(publisherId: String): Flow<List<UploadTaskEntity>>
+
+    @Query("SELECT * FROM upload_tasks WHERE taskId = :taskId LIMIT 1")
+    fun observeById(taskId: String): Flow<UploadTaskEntity?>
+
+    @Query(
+        "SELECT * FROM upload_tasks " +
+            "WHERE publisherId = :publisherId AND mode = :mode AND existingAppId = :existingAppId " +
+            "AND status != 'PUBLISHED' " +
+            "ORDER BY updatedAtMillis DESC LIMIT 1"
+    )
+    fun observeLatestForForm(
+        publisherId: String,
+        mode: String,
+        existingAppId: String
+    ): Flow<UploadTaskEntity?>
+
+    @Query(
+        "SELECT * FROM upload_tasks " +
+            "WHERE publisherId = :publisherId AND mode = :mode AND existingAppId = :existingAppId"
+    )
+    suspend fun getForForm(
+        publisherId: String,
+        mode: String,
+        existingAppId: String
+    ): List<UploadTaskEntity>
+
+    @Query("SELECT * FROM upload_tasks WHERE taskId = :taskId LIMIT 1")
+    suspend fun getById(taskId: String): UploadTaskEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(task: UploadTaskEntity)
+
+    @Query("DELETE FROM upload_tasks WHERE taskId = :taskId")
+    suspend fun deleteById(taskId: String)
+
+    @Query("SELECT COUNT(*) FROM upload_tasks WHERE status IN ('QUEUED', 'UPLOADING', 'PUBLISHING')")
+    suspend fun countActive(): Int
+}
+
+@Database(
+    entities = [DownloadTaskEntity::class, UploadTaskEntity::class],
+    version = 2,
+    exportSchema = false
+)
 abstract class DownloadDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
+    abstract fun uploadDao(): UploadDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS upload_tasks (
+                        taskId TEXT NOT NULL PRIMARY KEY,
+                        publisherId TEXT NOT NULL,
+                        mode TEXT NOT NULL,
+                        existingAppId TEXT NOT NULL,
+                        fileName TEXT NOT NULL,
+                        localFilePath TEXT NOT NULL,
+                        packageName TEXT NOT NULL,
+                        appLabel TEXT NOT NULL,
+                        versionName TEXT NOT NULL,
+                        versionCode INTEGER NOT NULL,
+                        minSdk INTEGER NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        totalBytes INTEGER NOT NULL,
+                        bytesUploaded INTEGER NOT NULL,
+                        speedBytesPerSec INTEGER NOT NULL,
+                        etaSeconds INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        supportsPauseResume INTEGER NOT NULL,
+                        manifestId TEXT NOT NULL,
+                        nextChunkIndex INTEGER NOT NULL,
+                        chunkCount INTEGER NOT NULL,
+                        uploadedApkUrl TEXT NOT NULL,
+                        errorHttpCode INTEGER,
+                        errorMessage TEXT NOT NULL,
+                        autoPublishRequested INTEGER NOT NULL,
+                        publisherUsername TEXT NOT NULL,
+                        formAppName TEXT NOT NULL,
+                        formDeveloperName TEXT NOT NULL,
+                        formDescription TEXT NOT NULL,
+                        formWhatsNew TEXT NOT NULL,
+                        formCategory TEXT NOT NULL,
+                        formAgeRating TEXT NOT NULL,
+                        formIconUrl TEXT NOT NULL,
+                        pendingIconPath TEXT NOT NULL,
+                        pendingIconMime TEXT NOT NULL,
+                        formScreenshotUrlsSerialized TEXT NOT NULL,
+                        pendingScreenshotPathsSerialized TEXT NOT NULL,
+                        formVersionName TEXT NOT NULL,
+                        formVersionCode INTEGER NOT NULL,
+                        formMinSdk INTEGER NOT NULL,
+                        publishedAppId TEXT NOT NULL,
+                        createdAtMillis INTEGER NOT NULL,
+                        updatedAtMillis INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+    }
 }

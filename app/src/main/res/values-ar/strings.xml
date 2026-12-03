@@ -111,9 +111,30 @@
     <string name="install_perm_title">السماح بتثبيت التطبيقات</string>
     <string name="install_perm_body">يتطلب نظام Android السماح لمتجر كايرو بفتح مثبّت الحزم الرسمي لملفات APK المنزّلة. فعّل خيار "السماح من هذا المصدر" في الإعدادات ثم عد للتثبيت.</string>
     <string name="install_perm_open_settings">فتح الإعدادات</string>
-    <string name="notif_perm_title">تفعيل إشعارات التنزيل</string>
-    <string name="notif_perm_body">اسمح بالإشعارات ليتمكن متجر كايرو من عرض تقدم التنزيل في الخلفية وتنبيهك فور اكتمال التحميل.</string>
+    <string name="notif_perm_title">تفعيل الإشعارات</string>
+    <string name="notif_perm_body">اسمح بالإشعارات ليتمكن متجر كايرو من عرض تقدم التنزيل والرفع في الخلفية وتنبيهك حتى بعد خروجك من التطبيق.</string>
     <string name="notif_perm_allow">سماح</string>
+
+    <!-- Background APK Upload Notifications & States -->
+    <string name="notif_upload_channel_name">عمليات رفع التطبيقات</string>
+    <string name="notif_upload_channel_desc">يعرض تقدم رفع ملفات APK في الخلفية وإشعارات الاكتمال والنشر.</string>
+    <string name="notif_uploading_title">جارٍ رفع %1$s</string>
+    <string name="notif_upload_paused_title">تم إيقاف رفع %1$s مؤقتًا</string>
+    <string name="notif_upload_completed_title">تم رفع ملف APK: %1$s</string>
+    <string name="notif_upload_completed_body">اضغط للعودة إلى متجر كايرو وإكمال النشر.</string>
+    <string name="notif_publishing_title">جارٍ نشر %1$s…</string>
+    <string name="notif_published_title">تم نشر تطبيق %1$s بنجاح</string>
+    <string name="notif_published_body">أصبح تطبيقك متاحًا الآن في متجر كايرو. اضغط للعرض.</string>
+    <string name="notif_upload_failed_title">فشل رفع %1$s</string>
+    <string name="upload_status_queued">جارٍ تجهيز الرفع في الخلفية…</string>
+    <string name="upload_status_uploading">جارٍ الرفع في الخلفية… %1$d%%</string>
+    <string name="upload_status_paused">الرفع متوقف مؤقتًا (%1$d%%)</string>
+    <string name="upload_status_publishing">جارٍ إتمام النشر في المتجر…</string>
+    <string name="upload_status_published">تم النشر في الخلفية بنجاح</string>
+    <string name="upload_bg_hint">يستمر الرفع في الخلفية حتى عند الخروج من متجر كايرو.</string>
+    <string name="upload_pause_unsupported_note">هذا الخادم لا يدعم الإيقاف المؤقت؛ إعادة المحاولة ستبدأ من 0%.</string>
+    <string name="pub_section_bg_uploads">عمليات الرفع في الخلفية</string>
+    <string name="pub_action_continue_publish">متابعة النشر</string>
 
     <!-- Downloads Screen -->
     <string name="downloads_title">التنزيلات</string>
@@ -213,6 +234,9 @@
     <string name="form_submit_publish">نشر في المتجر</string>
     <string name="form_submit_update">نشر التحديث</string>
     <string name="form_submit_save">حفظ التعديلات</string>
+    <string name="form_submit_publish_bg">نشر وإكمال الرفع في الخلفية</string>
+    <string name="form_submit_update_bg">تحديث وإكمال الرفع في الخلفية</string>
+    <string name="form_bg_publish_queued">تمت جدولة النشر! سيكتمل رفع ملف APK في الخلفية وينشر تلقائيًا، ويمكنك الخروج من المتجر الآن.</string>
     <string name="form_validation_https">يجب أن تبدأ جميع روابط الأيقونة والصور وملف APK بـ https://</string>
     <string name="form_validation_icon_url">رابط أيقونة التطبيق غير صالح؛ يجب أن يبدأ بـ https:// أو اختر صورة للأيقونة من الأعلى.</string>
     <string name="form_validation_screenshots_url">رابط لقطة الشاشة رقم %1$d غير صالح؛ يجب أن يبدأ بـ https:// وبدون مسافات.</string>

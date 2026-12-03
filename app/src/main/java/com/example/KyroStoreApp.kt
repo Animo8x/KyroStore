@@ -12,6 +12,8 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.system.ConnectivityObserver
 import com.example.system.FirestoreMediaFetcher
+import com.example.upload.ApkUploadService
+import com.example.upload.UploadController
 import com.google.firebase.firestore.FirebaseFirestore
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -52,7 +54,9 @@ class KyroContainer(context: Context) {
             appContext,
             DownloadDatabase::class.java,
             "kyrostore_downloads.db"
-        ).build()
+        )
+            .addMigrations(DownloadDatabase.MIGRATION_1_2)
+            .build()
     }
 
     val connectivityObserver: ConnectivityObserver by lazy {
@@ -70,6 +74,10 @@ class KyroContainer(context: Context) {
     val downloadController: DownloadController by lazy {
         DownloadController(appContext, downloadDatabase.downloadDao())
     }
+
+    val uploadController: UploadController by lazy {
+        UploadController(appContext, downloadDatabase.uploadDao())
+    }
 }
 
 class KyroStoreApp : Application(), ImageLoaderFactory {
@@ -78,6 +86,7 @@ class KyroStoreApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         ApkDownloadService.ensureChannel(this)
+        ApkUploadService.ensureChannel(this)
     }
 
     override fun newImageLoader(): ImageLoader =
