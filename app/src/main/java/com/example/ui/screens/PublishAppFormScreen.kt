@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +32,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -39,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -74,6 +81,7 @@ import com.example.data.local.UploadStatus
 import com.example.data.local.UploadTaskType
 import com.example.data.model.AgeRating
 import com.example.data.model.AppCategory
+import com.example.data.model.AppStatus
 import com.example.data.model.StoreApp
 import com.example.data.model.UiState
 import com.example.system.ApkInspector
@@ -163,6 +171,9 @@ fun PublishAppFormScreen(
     var selectedAgeRatingName by rememberSaveable(existingApp?.id) {
         mutableStateOf((existingApp?.ageRatingEnum() ?: AgeRating.EVERYONE).name)
     }
+    var selectedStatusName by rememberSaveable(existingApp?.id) {
+        mutableStateOf((existingApp?.statusEnum() ?: AppStatus.PUBLISHED).name)
+    }
     var iconUrl by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.iconUrl ?: "") }
     var screenshotsText by rememberSaveable(existingApp?.id) {
         mutableStateOf(existingApp?.screenshotUrls?.joinToString("\n") ?: "")
@@ -170,6 +181,7 @@ fun PublishAppFormScreen(
     var apkUrl by rememberSaveable(existingApp?.id) { mutableStateOf(existingApp?.apkUrl ?: "") }
 
     var apkInspectionSummary by rememberSaveable { mutableStateOf<String?>(null) }
+    var autoExtractedIconNotice by rememberSaveable { mutableStateOf(false) }
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPickerType by remember { mutableStateOf<PendingPickerType?>(null) }
 
@@ -250,6 +262,7 @@ fun PublishAppFormScreen(
 
     val selectedCategory = AppCategory.fromRaw(selectedCategoryName)
     val selectedAgeRating = AgeRating.fromRaw(selectedAgeRatingName)
+    val selectedStatus = AppStatus.fromRaw(selectedStatusName)
 
     val invalidApkMsg = stringResource(R.string.form_apk_invalid)
     val validationPendingUploadMsg = stringResource(R.string.form_validation_pending_upload)
@@ -305,6 +318,21 @@ fun PublishAppFormScreen(
                         apk.versionCode,
                         FormatUtils.formatBytes(apk.sizeBytes)
                     )
+                    val hasCustomIcon = ApkInspector.isValidHttpsUrl(ApkInspector.normalizeHttpsUrl(iconUrl)) ||
+                        (iconUploadTask != null &&
+                            iconUploadTask?.statusEnum() != UploadStatus.FAILED &&
+                            iconUploadTask?.statusEnum() != UploadStatus.PUBLISHED)
+                    if (!hasCustomIcon && apk.extractedIconPath.isNotBlank()) {
+                        autoExtractedIconNotice = true
+                        viewModel.startExtractedIconUpload(
+                            apk = apk,
+                            modeName = mode.name,
+                            existingAppId = existingApp?.id.orEmpty(),
+                            appNameHint = appName.ifBlank { apk.appLabel }
+                        )
+                    } else if (apk.extractedIconPath.isNotBlank()) {
+                        runCatching { java.io.File(apk.extractedIconPath).delete() }
+                    }
                 }
             )
         }
@@ -315,6 +343,7 @@ fun PublishAppFormScreen(
     ) { uri ->
         if (uri != null) {
             localError = null
+            autoExtractedIconNotice = false
             iconUrl = ""
             viewModel.prepareIconAndStartBackgroundUpload(
                 context = context,
@@ -632,6 +661,14 @@ fun PublishAppFormScreen(
                             )
                         }
                     }
+                    if (autoExtractedIconNotice) {
+                        Text(
+                            text = stringResource(R.string.form_icon_auto_extracted),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 
@@ -731,6 +768,87 @@ fun PublishAppFormScreen(
                             onClick = { selectedAgeRatingName = age.name },
                             label = { Text(stringResource(age.labelRes)) }
                         )
+                    }
+                }
+            }
+
+            // App Visibility Mode Selector (Public / Unlisted / Private)
+            item {
+                Text(
+                    text = stringResource(R.string.form_visibility_label),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppStatus.entries.forEach { vis ->
+                        val isSelected = selectedStatus == vis
+                        val visIcon = when (vis) {
+                            AppStatus.PUBLISHED -> Icons.Filled.Public
+                            AppStatus.UNLISTED -> Icons.Filled.Link
+                            AppStatus.PRIVATE -> Icons.Filled.Lock
+                        }
+                        Card(
+                            onClick = { selectedStatusName = vis.name },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                }
+                            ),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("form_visibility_${vis.name}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = visIcon,
+                                    contentDescription = null,
+                                    tint = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(vis.labelRes),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                    Text(
+                                        text = stringResource(vis.descRes),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                RadioButton(
+                                    selected = isSelected,
+                                    onClick = { selectedStatusName = vis.name }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -889,7 +1007,8 @@ fun PublishAppFormScreen(
                                     apkSha256 = apkSha256,
                                     versionName = versionName,
                                     versionCode = parsedVersionCode,
-                                    minSdk = parsedMinSdk.coerceIn(21L, 36L)
+                                    minSdk = parsedMinSdk.coerceIn(21L, 36L),
+                                    statusName = selectedStatus.name
                                 ),
                                 onQueued = {
                                     Toast.makeText(
@@ -929,6 +1048,7 @@ fun PublishAppFormScreen(
                                     versionName = versionName,
                                     versionCode = parsedVersionCode,
                                     minSdk = parsedMinSdk.coerceIn(21L, 36L),
+                                    status = selectedStatus,
                                     linkedUploadTasks = completedTasksToDismiss,
                                     onSuccess = {
                                         Toast.makeText(context, appName, Toast.LENGTH_SHORT).show()
@@ -954,7 +1074,7 @@ fun PublishAppFormScreen(
                                     versionName = versionName,
                                     versionCode = parsedVersionCode,
                                     minSdk = parsedMinSdk.coerceIn(21L, 36L),
-                                    status = target.statusEnum(),
+                                    status = selectedStatus,
                                     linkedUploadTasks = completedTasksToDismiss,
                                     onSuccess = {
                                         Toast.makeText(context, appName, Toast.LENGTH_SHORT).show()

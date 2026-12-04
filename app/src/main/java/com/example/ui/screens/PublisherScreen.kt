@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -728,22 +730,18 @@ private fun MyPublishedAppCard(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val isPublished = app.statusEnum() == AppStatus.PUBLISHED
+                        val appStatus = app.statusEnum()
                         MetadataPill(
-                            text = if (isPublished) {
-                                stringResource(R.string.pub_status_published)
-                            } else {
-                                stringResource(R.string.pub_status_unpublished)
+                            text = stringResource(appStatus.labelRes),
+                            containerColor = when (appStatus) {
+                                AppStatus.PUBLISHED -> MaterialTheme.colorScheme.tertiaryContainer
+                                AppStatus.UNLISTED -> MaterialTheme.colorScheme.secondaryContainer
+                                AppStatus.PRIVATE -> MaterialTheme.colorScheme.surfaceVariant
                             },
-                            containerColor = if (isPublished) {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            contentColor = if (isPublished) {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                            contentColor = when (appStatus) {
+                                AppStatus.PUBLISHED -> MaterialTheme.colorScheme.onTertiaryContainer
+                                AppStatus.UNLISTED -> MaterialTheme.colorScheme.onSecondaryContainer
+                                AppStatus.PRIVATE -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
                         MetadataPill(
@@ -758,7 +756,8 @@ private fun MyPublishedAppCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onUpdateVersion,
@@ -789,6 +788,31 @@ private fun MyPublishedAppCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (app.statusEnum() != AppStatus.PRIVATE) {
+                    val cardContext = LocalContext.current
+                    IconButton(
+                        onClick = {
+                            val link = com.example.data.repository.StoreRepository.shareLinkFor(app.id)
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, app.appName)
+                                putExtra(Intent.EXTRA_TEXT, "${app.appName}\n$link")
+                            }
+                            cardContext.startActivity(
+                                Intent.createChooser(sendIntent, cardContext.getString(R.string.action_share_link))
+                            )
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("my_app_share_${app.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = stringResource(R.string.action_share_link),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onDelete,

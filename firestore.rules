@@ -46,7 +46,7 @@ service cloud.firestore {
     }
 
     function isValidStatus(status) {
-      return status in ['PUBLISHED', 'UNPUBLISHED'];
+      return status in ['PUBLISHED', 'UNLISTED', 'PRIVATE', 'UNPUBLISHED'];
     }
 
     function isValidPublisher(data) {
@@ -146,7 +146,8 @@ service cloud.firestore {
     // --- STORE APPS ---
     match /apps/{appId} {
       allow get: if isValidId(appId) &&
-                    (existing().status == 'PUBLISHED' || (isSignedIn() && existing().publisherId == request.auth.uid));
+                    (existing().status in ['PUBLISHED', 'UNLISTED'] ||
+                     (isSignedIn() && existing().publisherId == request.auth.uid));
 
       allow list: if existing().status == 'PUBLISHED' ||
                      (isSignedIn() && existing().publisherId == request.auth.uid);
@@ -203,7 +204,7 @@ service cloud.firestore {
         ) ||
         // Action 2: Authenticated user writes/updates their review in the same atomic batch
         (
-          existing().status == 'PUBLISHED' &&
+          existing().status in ['PUBLISHED', 'UNLISTED'] &&
           incoming().diff(existing()).affectedKeys().hasOnly(['ratingSum', 'ratingCount', 'averageRating']) &&
           incoming().ratingCount >= existing().ratingCount &&
           incoming().ratingCount <= existing().ratingCount + 1 &&
@@ -213,7 +214,7 @@ service cloud.firestore {
         ) ||
         // Action 3: Authenticated user increments downloadCount by +1
         (
-          existing().status == 'PUBLISHED' &&
+          existing().status in ['PUBLISHED', 'UNLISTED'] &&
           incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount']) &&
           incoming().downloadCount == existing().downloadCount + 1
         )

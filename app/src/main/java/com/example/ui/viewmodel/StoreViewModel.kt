@@ -13,6 +13,8 @@ import com.example.system.ConnectivityObserver
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +42,10 @@ class StoreViewModel(
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _directLookupApp = MutableStateFlow<StoreApp?>(null)
+    val directLookupApp: StateFlow<StoreApp?> = _directLookupApp.asStateFlow()
+    private var directLookupJob: Job? = null
 
     private val _visibleLimit = MutableStateFlow(PAGE_SIZE)
     val visibleLimit: StateFlow<Int> = _visibleLimit.asStateFlow()
@@ -110,6 +116,16 @@ class StoreViewModel(
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
+        directLookupJob?.cancel()
+        val candidateId = StoreRepository.extractAppId(query)
+        if (candidateId == null) {
+            _directLookupApp.value = null
+            return
+        }
+        directLookupJob = viewModelScope.launch {
+            delay(250L)
+            _directLookupApp.value = storeRepository.findAppByIdOrLink(query)
+        }
     }
 
     fun loadMoreApps() {
@@ -132,8 +148,37 @@ class StoreViewModel(
         }
     }
 
+    fun filterByDeveloper(
+        apps: List<StoreApp>,
+        publisherId: String,
+        developerName: String,
+        publisherUsername: String
+    ): List<StoreApp> = Companion.filterByDeveloper(
+        apps = apps,
+        publisherId = publisherId,
+        developerName = developerName,
+        publisherUsername = publisherUsername
+    )
+
     companion object {
         private const val TAG = "StoreVM"
         const val PAGE_SIZE = 20
+
+        fun filterByDeveloper(
+            apps: List<StoreApp>,
+            publisherId: String,
+            developerName: String,
+            publisherUsername: String
+        ): List<StoreApp> =
+            apps.filter { item ->
+                when {
+                    publisherId.isNotBlank() && item.publisherId.isNotBlank() ->
+                        item.publisherId == publisherId
+                    publisherUsername.isNotBlank() ->
+                        item.publisherUsername.equals(publisherUsername, ignoreCase = true)
+                    else ->
+                        item.developerName.equals(developerName, ignoreCase = true)
+                }
+            }.sortedByDescending { it.updatedAt ?: it.createdAt }
     }
 }

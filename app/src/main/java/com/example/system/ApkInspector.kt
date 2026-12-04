@@ -22,7 +22,10 @@ data class InspectedApk(
     val sha256: String,
     val appLabel: String,
     val fileName: String,
-    val cachedFilePath: String = ""
+    val cachedFilePath: String = "",
+    val extractedIconPath: String = "",
+    val extractedIconMime: String = "image/webp",
+    val extractedIconSizeBytes: Long = 0L
 )
 
 object ApkInspector {
@@ -151,6 +154,11 @@ object ApkInspector {
                 }
                 val label = runCatching { appInfo?.loadLabel(pm)?.toString()?.trim().orEmpty() }.getOrDefault("")
                 val sha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
+                val extractedIcon = MediaPrepHelper.extractAppIconFromApk(
+                    context = context,
+                    apkPath = tempFile.absolutePath,
+                    appLabelHint = label.ifBlank { packageName }
+                )
 
                 succeeded = true
                 Result.success(
@@ -163,7 +171,10 @@ object ApkInspector {
                         sha256 = sha256Hex,
                         appLabel = label,
                         fileName = displayName ?: "$packageName.apk",
-                        cachedFilePath = tempFile.absolutePath
+                        cachedFilePath = tempFile.absolutePath,
+                        extractedIconPath = extractedIcon?.file?.absolutePath.orEmpty(),
+                        extractedIconMime = extractedIcon?.mimeType ?: "image/webp",
+                        extractedIconSizeBytes = extractedIcon?.sizeBytes ?: 0L
                     )
                 )
             } catch (t: Throwable) {

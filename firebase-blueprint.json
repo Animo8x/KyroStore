@@ -147,7 +147,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["PUBLISHED", "UNPUBLISHED"],
+          "enum": ["PUBLISHED", "UNLISTED", "PRIVATE", "UNPUBLISHED"],
           "description": "Publication visibility state."
         },
         "featured": {

@@ -117,7 +117,8 @@ data class UploadTaskEntity(
     val completedItemsCount: Int = 0,
     val totalItemsCount: Int = 0,
     val formApkUrl: String = "",
-    val formApkSizeBytes: Long = 0L
+    val formApkSizeBytes: Long = 0L,
+    val formStatus: String = "PUBLISHED"
 ) {
     fun statusEnum(): UploadStatus =
         UploadStatus.entries.firstOrNull { it.name == status } ?: UploadStatus.QUEUED
@@ -234,7 +235,7 @@ interface UploadDao {
 
 @Database(
     entities = [DownloadTaskEntity::class, UploadTaskEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class DownloadDatabase : RoomDatabase() {
@@ -305,6 +306,12 @@ abstract class DownloadDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE upload_tasks ADD COLUMN totalItemsCount INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE upload_tasks ADD COLUMN formApkUrl TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE upload_tasks ADD COLUMN formApkSizeBytes INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE upload_tasks ADD COLUMN formStatus TEXT NOT NULL DEFAULT 'PUBLISHED'")
             }
         }
     }

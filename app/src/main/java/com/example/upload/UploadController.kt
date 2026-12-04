@@ -66,7 +66,8 @@ data class AutoPublishPayload(
     val apkSha256: String,
     val versionName: String,
     val versionCode: Long,
-    val minSdk: Long
+    val minSdk: Long,
+    val statusName: String = "PUBLISHED"
 )
 
 class UploadController(
@@ -419,6 +420,7 @@ class UploadController(
             formVersionName = payload.versionName.trim(),
             formVersionCode = payload.versionCode,
             formMinSdk = payload.minSdk,
+            formStatus = payload.statusName,
             updatedAtMillis = System.currentTimeMillis()
         )
         uploadDao.upsert(updated)

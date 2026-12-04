@@ -29,10 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.AppStatus
 import com.example.data.model.UiState
 import com.example.ui.components.AppStoreCard
 import com.example.ui.components.StoreErrorView
@@ -46,6 +48,7 @@ fun SearchScreen(
 ) {
     val query by storeViewModel.searchQuery.collectAsStateWithLifecycle()
     val appsState by storeViewModel.appsState.collectAsStateWithLifecycle()
+    val directLookupApp by storeViewModel.directLookupApp.collectAsStateWithLifecycle()
 
     Column(
         modifier = modifier
@@ -131,8 +134,11 @@ fun SearchScreen(
                         }
                     }
                 } else {
-                    val matches = storeViewModel.filterForSearch(state.data, trimmed)
-                    if (matches.isEmpty()) {
+                    val keywordMatches = storeViewModel.filterForSearch(state.data, trimmed)
+                    val directMatch = directLookupApp?.takeIf { direct ->
+                        keywordMatches.none { it.id == direct.id }
+                    }
+                    if (keywordMatches.isEmpty() && directMatch == null) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
@@ -149,7 +155,27 @@ fun SearchScreen(
                             contentPadding = PaddingValues(bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(matches, key = { it.id }) { app ->
+                            if (directMatch != null) {
+                                item(key = "direct_${directMatch.id}") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = if (directMatch.statusEnum() == AppStatus.UNLISTED) {
+                                                "${stringResource(R.string.search_direct_link_result)} • ${stringResource(R.string.visibility_unlisted)}"
+                                            } else {
+                                                stringResource(R.string.search_direct_link_result)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        AppStoreCard(
+                                            app = directMatch,
+                                            onClick = { onOpenAppDetail(directMatch.id) }
+                                        )
+                                    }
+                                }
+                            }
+                            items(keywordMatches, key = { it.id }) { app ->
                                 AppStoreCard(
                                     app = app,
                                     onClick = { onOpenAppDetail(app.id) }

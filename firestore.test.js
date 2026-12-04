@@ -123,29 +123,38 @@ test("Publisher registration requires atomic username claim and isolates profile
   );
 });
 
-test("Storefront allows unauthenticated read of PUBLISHED apps only, blocks unauth writes", async () => {
+test("Storefront allows unauthenticated read of PUBLISHED apps, direct get for UNLISTED, blocks PRIVATE", async () => {
   const now = new Date(Date.now() - 5000);
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await db.collection("apps").doc("app_pub").set(
       makeAppPayload(ALICE_UID, "AliceDev", "com.alice.notes", now, { status: "PUBLISHED" })
     );
-    await db.collection("apps").doc("app_draft").set(
-      makeAppPayload(ALICE_UID, "AliceDev", "com.alice.draft", now, { status: "UNPUBLISHED" })
+    await db.collection("apps").doc("app_unlisted").set(
+      makeAppPayload(ALICE_UID, "AliceDev", "com.alice.unlisted", now, { status: "UNLISTED" })
+    );
+    await db.collection("apps").doc("app_private").set(
+      makeAppPayload(ALICE_UID, "AliceDev", "com.alice.private", now, { status: "PRIVATE" })
     );
   });
 
   const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
 
-  // Filtered storefront query succeeds
+  // Filtered storefront query succeeds (lists only PUBLISHED)
   await assertSucceeds(unauthDb.collection("apps").where("status", "==", "PUBLISHED").get());
   await assertSucceeds(unauthDb.collection("apps").doc("app_pub").get());
 
-  // Unfiltered query or reading unpublished app fails for unauthenticated user
-  await assertFails(unauthDb.collection("apps").get());
-  await assertFails(unauthDb.collection("apps").doc("app_draft").get());
+  // Unlisted app can be fetched directly by ID, but never listed in storefront queries
+  await assertSucceeds(unauthDb.collection("apps").doc("app_unlisted").get());
+  await assertFails(unauthDb.collection("apps").where("status", "==", "UNLISTED").get());
 
-  // Unauthenticated create/update/delete fails
+  // Private app fails for non-owners, succeeds for owner Alice
+  await assertFails(unauthDb.collection("apps").doc("app_private").get());
+  await assertSucceeds(aliceDb.collection("apps").doc("app_private").get());
+
+  // Unfiltered query or unauth write fails
+  await assertFails(unauthDb.collection("apps").get());
   await assertFails(
     unauthDb.collection("apps").doc("app_evil").set(
       makeAppPayload(ALICE_UID, "AliceDev", "com.evil.app", now)

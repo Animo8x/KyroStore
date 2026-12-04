@@ -255,4 +255,37 @@
     <string name="form_validation_description">App description must be at least 10 characters.</string>
     <string name="form_validation_package">Please enter a valid Android package name (e.g. com.company.app) or select an APK file.</string>
     <string name="form_validation_fields">Please complete all required fields with valid values.</string>
+    <string name="form_icon_auto_extracted">Icon automatically extracted from APK • you can replace it anytime</string>
+
+    <!-- App Visibility Modes -->
+    <string name="form_visibility_label">App Visibility</string>
+    <string name="visibility_public">Public</string>
+    <string name="visibility_public_desc">Visible to everyone in store lists and search</string>
+    <string name="visibility_unlisted">Unlisted</string>
+    <string name="visibility_unlisted_desc">Hidden from store &amp; search; accessible via direct link or App ID</string>
+    <string name="visibility_private">Private</string>
+    <string name="visibility_private_desc">Only visible to you inside your Publisher Console</string>
+    <string name="action_share_link">Share Link</string>
+    <string name="msg_link_copied">App link copied</string>
+    <string name="search_direct_link_result">Found via direct link / App ID</string>
+    <string name="detail_private_or_unavailable">This app is private or no longer available.</string>
+
+    <!-- Custom Color Themes -->
+    <string name="settings_theme_title">Theme &amp; Appearance</string>
+    <string name="settings_theme_subtitle">Switch store color palettes and contrast styles</string>
+    <string name="theme_system">System</string>
+    <string name="theme_white_blue">White &amp; Blue</string>
+    <string name="theme_white_dark_blue">White &amp; Deep Blue</string>
+    <string name="theme_black_blue">Black &amp; Blue</string>
+    <string name="theme_black_dark_blue">Black &amp; Deep Blue</string>
+    <string name="theme_midnight_emerald">Midnight Emerald</string>
+    <string name="theme_royal_aurora">Cosmic Aurora</string>
+    <string name="theme_pearl_teal">Pearl &amp; Teal</string>
+
+    <!-- Developer Profile Page -->
+    <string name="developer_apps_title">Developer Apps</string>
+    <string name="developer_apps_count">%1$d published app(s)</string>
+    <string name="developer_total_downloads">%1$s total downloads</string>
+    <string name="developer_view_all_hint">View all apps by this developer</string>
+    <string name="developer_empty_apps">No published apps found for this developer.</string>
 </resources>

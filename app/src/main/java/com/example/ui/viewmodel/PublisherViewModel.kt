@@ -205,6 +205,33 @@ class PublisherViewModel(
         }
     }
 
+    fun startExtractedIconUpload(
+        apk: InspectedApk,
+        modeName: String,
+        existingAppId: String = "",
+        appNameHint: String = ""
+    ) {
+        if (apk.extractedIconPath.isBlank()) return
+        val file = java.io.File(apk.extractedIconPath)
+        if (!file.exists() || file.length() <= 0L) return
+        viewModelScope.launch {
+            val prepared = com.example.system.PreparedMedia(
+                file = file,
+                displayName = file.name,
+                sizeBytes = file.length(),
+                mimeType = apk.extractedIconMime.ifBlank { "image/webp" }
+            )
+            uploadController.startIconUpload(
+                publisherId = currentUserId,
+                mode = modeName,
+                existingAppId = existingAppId,
+                prepared = prepared,
+                appNameHint = appNameHint.ifBlank { apk.appLabel },
+                packageNameHint = apk.packageName
+            )
+        }
+    }
+
     fun prepareScreenshotsAndStartBackgroundUpload(
         context: Context,
         uris: List<Uri>,
@@ -292,6 +319,7 @@ class PublisherViewModel(
         versionName: String,
         versionCode: Long,
         minSdk: Long,
+        status: AppStatus = AppStatus.PUBLISHED,
         linkedUploadTasks: List<UploadTaskEntity> = emptyList(),
         onSuccess: () -> Unit
     ) {
@@ -314,7 +342,8 @@ class PublisherViewModel(
                 apkSha256 = apkSha256,
                 versionName = versionName,
                 versionCode = versionCode,
-                minSdk = minSdk
+                minSdk = minSdk,
+                status = status
             )
             _isBusy.value = false
             res.onSuccess {

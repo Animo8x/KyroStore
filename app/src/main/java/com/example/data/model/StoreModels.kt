@@ -44,13 +44,21 @@ enum class AgeRating(@StringRes val labelRes: Int) {
     }
 }
 
-enum class AppStatus {
-    PUBLISHED,
-    UNPUBLISHED;
+enum class AppStatus(
+    @StringRes val labelRes: Int,
+    @StringRes val descRes: Int
+) {
+    PUBLISHED(R.string.visibility_public, R.string.visibility_public_desc),
+    UNLISTED(R.string.visibility_unlisted, R.string.visibility_unlisted_desc),
+    PRIVATE(R.string.visibility_private, R.string.visibility_private_desc);
 
     companion object {
-        fun fromRaw(raw: String): AppStatus =
-            entries.firstOrNull { it.name == raw } ?: PUBLISHED
+        fun fromRaw(raw: String): AppStatus = when (raw) {
+            PUBLISHED.name -> PUBLISHED
+            UNLISTED.name -> UNLISTED
+            PRIVATE.name, "UNPUBLISHED" -> PRIVATE
+            else -> PUBLISHED
+        }
     }
 }
 

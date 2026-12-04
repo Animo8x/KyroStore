@@ -184,6 +184,23 @@ class StoreRepository(
         }
     }
 
+    suspend fun findAppByIdOrLink(rawInput: String): StoreApp? {
+        val candidateId = extractAppId(rawInput) ?: return null
+        return try {
+            val snap = db.collection("apps").document(candidateId).get().await()
+            if (!snap.exists()) null
+            else snap.toObject(
+                StoreApp::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Private apps return PERMISSION_DENIED for non-owners; surface cleanly as not found.
+            null
+        }
+    }
+
     suspend fun incrementDownloadCountIfSignedIn(appId: String): Result<Unit> {
         if (auth.currentUser == null) return Result.success(Unit)
         val path = "apps/$appId"
@@ -197,6 +214,22 @@ class StoreRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    companion object {
+        private val DOC_ID_REGEX = Regex("^[a-zA-Z0-9_-]{8,128}$")
+
+        fun shareLinkFor(appId: String): String = "https://kyrostore.app/app/$appId"
+
+        fun extractAppId(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val httpsMatch = Regex("https?://kyrostore\\.app/app/([a-zA-Z0-9_-]+)").find(trimmed)
+            if (httpsMatch != null) return httpsMatch.groupValues[1]
+            val schemeMatch = Regex("kyrostore://app/([a-zA-Z0-9_-]+)").find(trimmed)
+            if (schemeMatch != null) return schemeMatch.groupValues[1]
+            return trimmed.takeIf { DOC_ID_REGEX.matches(it) }
         }
     }
 }

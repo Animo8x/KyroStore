@@ -1,8 +1,10 @@
 package com.example.system
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -68,6 +70,69 @@ object MediaPrepHelper {
                 preferArgb8888 = true
             )
         }
+
+    fun extractAppIconFromApk(
+        context: Context,
+        apkPath: String,
+        appLabelHint: String
+    ): PreparedMedia? {
+        val dir = pendingUploadsDir(context)
+        dir.listFiles()?.filter { it.name.startsWith("pending_apk_icon_") }?.forEach { it.delete() }
+
+        val pm = context.packageManager
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkPath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkPath, PackageManager.GET_META_DATA)
+            }
+        }.getOrNull() ?: return null
+
+        val appInfo = pkgInfo.applicationInfo ?: return null
+        if (appInfo.icon == 0) return null
+        appInfo.sourceDir = apkPath
+        appInfo.publicSourceDir = apkPath
+
+        val drawable = runCatching { appInfo.loadIcon(pm) }.getOrNull() ?: return null
+        val bitmap = Bitmap.createBitmap(MAX_ICON_PX, MAX_ICON_PX, Bitmap.Config.ARGB_8888)
+        val outFile = File(dir, "pending_apk_icon_${System.nanoTime()}.webp")
+        return try {
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+
+            FileOutputStream(outFile).use { fos ->
+                if (!bitmap.compress(webpCompressFormat(), ICON_WEBP_QUALITY, fos)) {
+                    throw IllegalStateException("Failed to encode extracted icon")
+                }
+                fos.flush()
+            }
+            if (outFile.length() <= 0L) {
+                outFile.delete()
+                return null
+            }
+            val safeName = appLabelHint
+                .trim()
+                .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+                .trim('_')
+                .ifBlank { "app" }
+            PreparedMedia(
+                file = outFile,
+                displayName = "${safeName}_icon.webp",
+                sizeBytes = outFile.length(),
+                mimeType = "image/webp"
+            )
+        } catch (_: Throwable) {
+            outFile.delete()
+            null
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
     suspend fun prepareScreenshots(
         context: Context,

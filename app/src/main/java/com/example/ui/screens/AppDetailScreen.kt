@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -27,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -36,7 +41,9 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,8 +95,10 @@ import com.example.auth.authStateFlow
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.model.AppReview
+import com.example.data.model.AppStatus
 import com.example.data.model.StoreApp
 import com.example.data.model.UiState
+import com.example.data.repository.StoreRepository
 import com.example.system.InstalledPackageState
 import com.example.system.PackageInstallerHelper
 import com.example.ui.components.AppIconImage
@@ -111,6 +120,7 @@ import java.util.Locale
 fun AppDetailScreen(
     viewModel: AppDetailViewModel,
     onBack: () -> Unit,
+    onOpenDeveloper: (publisherId: String, developerName: String, publisherUsername: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -226,6 +236,37 @@ fun AppDetailScreen(
                             contentDescription = stringResource(R.string.action_back)
                         )
                     }
+                },
+                actions = {
+                    val shareableApp = loadedApp?.takeIf { it.statusEnum() != AppStatus.PRIVATE }
+                    if (shareableApp != null) {
+                        IconButton(
+                            onClick = {
+                                val link = StoreRepository.shareLinkFor(shareableApp.id)
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText(shareableApp.appName, link))
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.msg_link_copied),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, shareableApp.appName)
+                                    putExtra(Intent.EXTRA_TEXT, "${shareableApp.appName}\n$link")
+                                }
+                                context.startActivity(
+                                    Intent.createChooser(sendIntent, context.getString(R.string.action_share_link))
+                                )
+                            },
+                            modifier = Modifier.testTag("detail_share_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = stringResource(R.string.action_share_link)
+                            )
+                        }
+                    }
                 }
             )
         }
@@ -262,7 +303,7 @@ fun AppDetailScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = stringResource(R.string.empty_store_title),
+                            text = stringResource(R.string.detail_private_or_unavailable),
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -295,12 +336,44 @@ fun AppDetailScreen(
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    Text(
-                                        text = "${app.developerName} • @${app.publisherUsername}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Surface(
+                                        onClick = {
+                                            onOpenDeveloper(
+                                                app.publisherId,
+                                                app.developerName,
+                                                app.publisherUsername
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                        modifier = Modifier
+                                            .padding(top = 4.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("detail_developer_button")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "${app.developerName} • @${app.publisherUsername}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = stringResource(R.string.developer_view_all_hint),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         MetadataPill(text = stringResource(app.categoryEnum().labelRes))
                                         MetadataPill(
@@ -308,6 +381,13 @@ fun AppDetailScreen(
                                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                         )
+                                        if (app.statusEnum() != AppStatus.PUBLISHED) {
+                                            MetadataPill(
+                                                text = stringResource(app.statusEnum().labelRes),
+                                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                     if (installedState.isInstalled) {
                                         Spacer(modifier = Modifier.height(6.dp))
@@ -486,6 +566,72 @@ fun AppDetailScreen(
                                     if (app.apkSha256.isNotBlank()) {
                                         MetaRow(stringResource(R.string.detail_sha256), app.apkSha256.take(16) + "…")
                                     }
+                                }
+                            }
+                        }
+
+                        // Developer Showcase Card (tap to view all apps by this developer)
+                        item {
+                            Card(
+                                onClick = {
+                                    onOpenDeveloper(
+                                        app.publisherId,
+                                        app.developerName,
+                                        app.publisherUsername
+                                    )
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surface
+                                ),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detail_developer_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Storefront,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${app.developerName} • @${app.publisherUsername}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.developer_view_all_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }

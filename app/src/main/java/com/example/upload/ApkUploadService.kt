@@ -21,6 +21,7 @@ import com.example.data.local.UploadTaskEntity
 import com.example.data.local.UploadTaskType
 import com.example.data.model.AgeRating
 import com.example.data.model.AppCategory
+import com.example.data.model.AppStatus
 import com.example.data.repository.PublisherRepository
 import com.example.data.repository.StorageUploadException
 import com.example.download.ApkDownloadService
@@ -933,6 +934,7 @@ class ApkUploadService : Service() {
 
         val category = AppCategory.fromRaw(task.formCategory)
         val ageRating = AgeRating.fromRaw(task.formAgeRating)
+        val targetStatus = AppStatus.fromRaw(task.formStatus)
         val versionName = task.formVersionName.ifBlank { task.versionName }
         val versionCode = task.formVersionCode.coerceAtLeast(task.versionCode).coerceAtLeast(1L)
         val minSdk = task.formMinSdk.coerceIn(21L, 36L)
@@ -959,7 +961,7 @@ class ApkUploadService : Service() {
                         versionName = versionName,
                         versionCode = versionCode,
                         minSdk = minSdk,
-                        status = existing.statusEnum()
+                        status = targetStatus
                     ).map { existing.id }
                 }
             } else {
@@ -979,7 +981,8 @@ class ApkUploadService : Service() {
                     apkSha256 = resolvedSha256,
                     versionName = versionName,
                     versionCode = versionCode,
-                    minSdk = minSdk
+                    minSdk = minSdk,
+                    status = targetStatus
                 )
             }
 

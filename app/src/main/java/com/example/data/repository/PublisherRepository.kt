@@ -193,7 +193,8 @@ class PublisherRepository(
         apkSha256: String,
         versionName: String,
         versionCode: Long,
-        minSdk: Long
+        minSdk: Long,
+        status: AppStatus = AppStatus.PUBLISHED
     ): Result<String> {
         val docRef = db.collection("apps").document()
         return try {
@@ -237,7 +238,7 @@ class PublisherRepository(
                 versionName = versionName.trim(),
                 versionCode = versionCode,
                 minSdk = minSdk,
-                status = AppStatus.PUBLISHED.name,
+                status = status.name,
                 featured = false,
                 searchKeywords = keywords
             )

@@ -68,4 +68,71 @@ class KyroStoreLogicTest {
         assertEquals("a_12345abc", KyroCloudUrls.extractChunkedMediaManifestId("cm_a_12345abc"))
         assertEquals(null, KyroCloudUrls.extractChunkedMediaManifestId("m_legacy999"))
     }
+
+    @Test
+    fun appStatus_mapsVisibilityAndLegacyUnpublishedCorrectly() {
+        assertEquals(com.example.data.model.AppStatus.PUBLISHED, com.example.data.model.AppStatus.fromRaw("PUBLISHED"))
+        assertEquals(com.example.data.model.AppStatus.UNLISTED, com.example.data.model.AppStatus.fromRaw("UNLISTED"))
+        assertEquals(com.example.data.model.AppStatus.PRIVATE, com.example.data.model.AppStatus.fromRaw("PRIVATE"))
+        assertEquals(com.example.data.model.AppStatus.PRIVATE, com.example.data.model.AppStatus.fromRaw("UNPUBLISHED"))
+    }
+
+    @Test
+    fun shareLinkAndDirectIdExtraction_parsesLinksAndIds() {
+        assertEquals(
+            "abcDEF_12345",
+            com.example.data.repository.StoreRepository.extractAppId("https://kyrostore.app/app/abcDEF_12345")
+        )
+        assertEquals(
+            "abcDEF_12345",
+            com.example.data.repository.StoreRepository.extractAppId("kyrostore://app/abcDEF_12345")
+        )
+        assertEquals(
+            "docId123456",
+            com.example.data.repository.StoreRepository.extractAppId("docId123456")
+        )
+        assertEquals(null, com.example.data.repository.StoreRepository.extractAppId("notes"))
+    }
+
+    @Test
+    fun themeOptions_roundTripAllPresets() {
+        for (option in com.example.ui.theme.AppThemeOption.entries) {
+            assertEquals(option, com.example.ui.theme.AppThemeOption.fromRaw(option.name))
+        }
+        assertEquals(com.example.ui.theme.AppThemeOption.SYSTEM, com.example.ui.theme.AppThemeOption.fromRaw("UNKNOWN"))
+    }
+
+    @Test
+    fun developerFilter_matchesPublisherAppsAccurately() {
+        val sample = listOf(
+            com.example.data.model.StoreApp(
+                id = "a1",
+                publisherId = "kyrostore_official",
+                publisherUsername = "kyrostore_official",
+                developerName = "Kyrostore official",
+                appName = "Calc"
+            ),
+            com.example.data.model.StoreApp(
+                id = "a2",
+                publisherId = "other_pub",
+                publisherUsername = "other",
+                developerName = "Other Dev",
+                appName = "Game"
+            ),
+            com.example.data.model.StoreApp(
+                id = "a3",
+                publisherId = "kyrostore_official",
+                publisherUsername = "kyrostore_official",
+                developerName = "Kyrostore official",
+                appName = "Notes"
+            )
+        )
+        val filtered = com.example.ui.viewmodel.StoreViewModel.filterByDeveloper(
+            apps = sample,
+            publisherId = "kyrostore_official",
+            developerName = "Kyrostore official",
+            publisherUsername = "kyrostore_official"
+        )
+        assertEquals(listOf("a1", "a3"), filtered.map { it.id })
+    }
 }

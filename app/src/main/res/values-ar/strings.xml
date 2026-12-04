@@ -255,4 +255,37 @@
     <string name="form_validation_description">يجب أن يكون وصف التطبيق 10 أحرف على الأقل.</string>
     <string name="form_validation_package">يرجى إدخال معرف حزمة صحيح (مثل com.company.app) أو اختيار ملف APK.</string>
     <string name="form_validation_fields">يرجى إكمال جميع الحقول المطلوبة بقيم صحيحة.</string>
+    <string name="form_icon_auto_extracted">تم استخراج الأيقونة من ملف APK تلقائيًا • يمكنك استبدالها متى شئت</string>
+
+    <!-- مستويات ظهور التطبيق -->
+    <string name="form_visibility_label">مستوى ظهور التطبيق</string>
+    <string name="visibility_public">علني</string>
+    <string name="visibility_public_desc">يظهر للجميع في أقسام المتجر ونتائج البحث</string>
+    <string name="visibility_unlisted">مدرج</string>
+    <string name="visibility_unlisted_desc">مخفي من المتجر والبحث؛ يُفتح فقط عبر الرابط أو المعرّف</string>
+    <string name="visibility_private">خاص</string>
+    <string name="visibility_private_desc">خاص بك فقط ولا يظهر إلا في لوحة الناشر</string>
+    <string name="action_share_link">مشاركة الرابط</string>
+    <string name="msg_link_copied">تم نسخ رابط التطبيق</string>
+    <string name="search_direct_link_result">تم العثور عليه عبر الرابط المباشر / المعرّف</string>
+    <string name="detail_private_or_unavailable">هذا التطبيق خاص أو غير متاح حاليًا.</string>
+
+    <!-- السيمات والمظهر -->
+    <string name="settings_theme_title">السيمات والمظهر</string>
+    <string name="settings_theme_subtitle">اختر تشكيلة الألوان المفضلة للواجهة فورًا</string>
+    <string name="theme_system">تلقائي</string>
+    <string name="theme_white_blue">أبيض وأزرق</string>
+    <string name="theme_white_dark_blue">أبيض وأزرق غامق</string>
+    <string name="theme_black_blue">أسود وأزرق</string>
+    <string name="theme_black_dark_blue">أسود وأزرق غامق</string>
+    <string name="theme_midnight_emerald">ليل زمردي</string>
+    <string name="theme_royal_aurora">أورورا ملكي</string>
+    <string name="theme_pearl_teal">لؤلؤي وتركواز</string>
+
+    <!-- صفحة المطور -->
+    <string name="developer_apps_title">تطبيقات المطور</string>
+    <string name="developer_apps_count">%1$d تطبيقات منشورة</string>
+    <string name="developer_total_downloads">%1$s إجمالي التنزيلات</string>
+    <string name="developer_view_all_hint">عرض جميع تطبيقات هذا المطور</string>
+    <string name="developer_empty_apps">لا توجد تطبيقات منشورة لهذا المطور حاليًا.</string>
 </resources>

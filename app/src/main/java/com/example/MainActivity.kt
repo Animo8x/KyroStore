@@ -1,10 +1,13 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -53,10 +56,13 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.local.DownloadStatus
 import com.example.data.model.StoreApp
+import com.example.data.repository.StoreRepository
 import com.example.download.ApkDownloadService
 import com.example.ui.components.OfflineScreen
+import com.example.ui.theme.AppThemeOption
 import com.example.upload.ApkUploadService
 import com.example.ui.screens.AppDetailScreen
+import com.example.ui.screens.DeveloperAppsScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PublishAppFormScreen
@@ -75,10 +81,13 @@ object Routes {
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val DETAIL = "detail/{appId}"
+    const val DEVELOPER = "developer?publisherId={publisherId}&developerName={developerName}&publisherUsername={publisherUsername}"
     const val PUBLISHER = "publisher"
     const val PUBLISH_FORM = "publish_form/{mode}"
 
     fun detail(appId: String) = "detail/$appId"
+    fun developer(publisherId: String, developerName: String, publisherUsername: String): String =
+        "developer?publisherId=${Uri.encode(publisherId)}&developerName=${Uri.encode(developerName)}&publisherUsername=${Uri.encode(publisherUsername)}"
     fun publishForm(mode: PublishFormMode) = "publish_form/${mode.name}"
 }
 
@@ -100,8 +109,36 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         extractDeepLinks(intent)
         setContent {
-            KyroStoreTheme {
+            val app = application as KyroStoreApp
+            val selectedTheme by app.container.themePreferences.themeOption.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDark = selectedTheme.isDark(systemDark)
+
+            LaunchedEffect(resolvedDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (resolvedDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
+                    },
+                    navigationBarStyle = if (resolvedDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
+                    }
+                )
+            }
+
+            KyroStoreTheme(themeOption = selectedTheme, darkTheme = systemDark) {
                 KyroStoreRoot(
+                    selectedTheme = selectedTheme,
+                    onSelectTheme = { option -> app.container.themePreferences.setTheme(option) },
                     deepLinkAppId = pendingOpenAppId.value,
                     onConsumeDeepLink = { pendingOpenAppId.value = null },
                     deepLinkOpenPublisher = pendingOpenPublisher.value,
@@ -123,6 +160,8 @@ class MainActivity : ComponentActivity() {
 
     private fun extractDeepLinks(intent: Intent?) {
         val appId = intent?.getStringExtra(ApkDownloadService.EXTRA_OPEN_APP_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: StoreRepository.extractAppId(intent?.dataString.orEmpty())
         if (!appId.isNullOrBlank()) {
             pendingOpenAppId.value = appId
         }
@@ -138,6 +177,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun KyroStoreRoot(
+    selectedTheme: AppThemeOption,
+    onSelectTheme: (AppThemeOption) -> Unit,
     deepLinkAppId: String?,
     onConsumeDeepLink: () -> Unit,
     deepLinkOpenPublisher: Boolean,
@@ -336,6 +377,8 @@ private fun KyroStoreRoot(
 
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
+                            selectedTheme = selectedTheme,
+                            onSelectTheme = onSelectTheme,
                             onOpenPublisherPortal = {
                                 navController.navigate(Routes.PUBLISHER)
                             }
@@ -362,7 +405,44 @@ private fun KyroStoreRoot(
                         )
                         AppDetailScreen(
                             viewModel = detailVm,
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onOpenDeveloper = { pubId, devName, pubUser ->
+                                navController.navigate(Routes.developer(pubId, devName, pubUser)) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.DEVELOPER,
+                        arguments = listOf(
+                            navArgument("publisherId") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("developerName") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("publisherUsername") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) { entry ->
+                        val pubId = entry.arguments?.getString("publisherId").orEmpty()
+                        val devName = entry.arguments?.getString("developerName").orEmpty()
+                        val pubUser = entry.arguments?.getString("publisherUsername").orEmpty()
+                        DeveloperAppsScreen(
+                            storeViewModel = storeViewModel,
+                            publisherId = pubId,
+                            developerName = devName,
+                            publisherUsername = pubUser,
+                            onBack = { navController.popBackStack() },
+                            onOpenAppDetail = { targetAppId ->
+                                navController.navigate(Routes.detail(targetAppId))
+                            }
                         )
                     }
 

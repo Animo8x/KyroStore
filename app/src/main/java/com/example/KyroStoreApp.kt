@@ -12,6 +12,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.example.system.ConnectivityObserver
 import com.example.system.FirestoreMediaFetcher
+import com.example.ui.theme.ThemePreferences
 import com.example.upload.ApkUploadService
 import com.example.upload.UploadController
 import com.google.firebase.firestore.FirebaseFirestore
@@ -55,8 +56,16 @@ class KyroContainer(context: Context) {
             DownloadDatabase::class.java,
             "kyrostore_downloads.db"
         )
-            .addMigrations(DownloadDatabase.MIGRATION_1_2, DownloadDatabase.MIGRATION_2_3)
+            .addMigrations(
+                DownloadDatabase.MIGRATION_1_2,
+                DownloadDatabase.MIGRATION_2_3,
+                DownloadDatabase.MIGRATION_3_4
+            )
             .build()
+    }
+
+    val themePreferences: ThemePreferences by lazy {
+        ThemePreferences(appContext)
     }
 
     val connectivityObserver: ConnectivityObserver by lazy {
